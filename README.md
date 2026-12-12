@@ -108,7 +108,7 @@ keyring: see "The keyring".
 | image | where | version | digest |
 |---|---|---|---|
 | the keyring | [`registry.diverge.network/ronald/jev-unofficial-keyring`](https://diverge.network/registry/ronald/jev-unofficial-keyring) | 1.0.0 | `sha256:30655c42506b4588397fa4e2d4133f168c3abbefd6b03718d6fc77262c27650b` |
-| the agent | [`registry.diverge.network/ronald/jev-unofficial-agent`](https://diverge.network/registry/ronald/jev-unofficial-agent) | not released | |
+| the agent | [`registry.diverge.network/ronald/jev-unofficial-agent`](https://diverge.network/registry/ronald/jev-unofficial-agent) | 1.0.0 | `sha256:af55b05d319cd2cdc66dd132dd1d3d6cca53536158df6f35e251cf715cb5d1e8` |
 
 Each image is built for `linux/amd64` and `linux/arm64`. Each image's
 document states its arguments in full, with their schema:
