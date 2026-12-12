@@ -1,0 +1,28 @@
+[package]
+name = "jev-unofficial-agent"
+# The image's version: what its release is tagged, beside `latest`. The
+# release reads it from here.
+version = "1.0.0"
+edition.workspace = true
+authors.workspace = true
+description = "An unofficial agent container for Diverge that puts a structured decision to TypeSafe's Jev and answers with its probabilities"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+diverge-sdk = { workspace = true }
+axum = { version = "0.8.9" }
+futures-util = { version = "0.3.34", default-features = false, features = ["std"] }
+# The content blocks a decision is made of.
+rmcp = { version = "3.11.0", default-features = false }
+schemars = { version = "1.2.3" }
+indexmap = { version = "2.14.2", features = ["serde"] }
+serde = { version = "1.0.229", features = ["derive"] }
+# preserve_order: a choice's options are an object's keys, in the
+# decision's order, and a schema's members are in the type's.
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+tokio = { version = "1.54.1", default-features = false, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+async-stream = "0.3.6"
+reqwest = { version = "0.12.28", default-features = false, features = ["charset", "http2", "rustls-tls", "json"] }
+sha2 = "0.11.1"
