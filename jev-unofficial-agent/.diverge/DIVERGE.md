@@ -102,7 +102,7 @@ key, so make the keyring and set the key before the first decision:
 
 ```bash
 diverge run tools templates create '{
-  "image": {"digest": "sha256:30655c42506b4588397fa4e2d4133f168c3abbefd6b03718d6fc77262c27650b",
+  "image": {"digest": "sha256:fd194244e47328a5b4618b227071a33ffc82f5faf7a584035c2148521243e237",
             "references": [{"registry": "registry.diverge.network", "name": "ronald/jev-unofficial-keyring"}]},
   "extra_memory": 0,
   "extra_disk": 0,
