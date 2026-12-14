@@ -19,10 +19,9 @@ pub struct Agent {
     /// `jev-preview`, or a version, as `jev-1.14.0`. An alias moves
     /// when TypeSafe moves it; a version does not.
     pub model: String,
-    /// Whether the agent may manage the credential in its keyring: set
-    /// the API key, and list the runs made on it. The agent has the
-    /// keyring either way. `false` leaves it no tool of the keyring's
-    /// to call. Required: neither is the default.
+    /// Whether the agent itself may change the API key it signs in
+    /// with: set it, and list the runs made on it. With `false` it
+    /// signs in from its keyring and cannot change what is in it.
     pub keyring_manager: bool,
     /// Whether to ask Jev for its long context: 262k tokens for a
     /// request and for each question, where it otherwise takes 64k

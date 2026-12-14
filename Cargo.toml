@@ -14,4 +14,4 @@ repository = "https://github.com/WiggidyW/diverge-jev-unofficial"
 
 [workspace.dependencies]
 # The Diverge SDK, from crates.io.
-diverge-sdk = { version = "1.0.3" }
+diverge-sdk = { version = "1.0.4" }

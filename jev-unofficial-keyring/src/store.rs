@@ -2,7 +2,7 @@
 //!
 //! Two tables: the API key, and the runs made on it. The compartment
 //! is the tool's of the scope `template`: the tool is one container
-//! for every agent that declares its template, and runs for no one
+//! for every agent that has its template, and runs for no one
 //! agent, so it has no compartment of the scope `instance`, and its
 //! template's is its alone.
 
