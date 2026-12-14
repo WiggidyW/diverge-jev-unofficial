@@ -6,11 +6,11 @@
   "schema": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Arguments",
-    "description": "The arguments the tool is made with.\n\nThe tool holds the credential the Jev agent signs in with:\none TypeSafe API key. It is a dependency\ntool, one for every agent that declares it with the same\narguments, and it serves its tools to whoever declares it; except\nthat an agent of the Jev agent's own image is served them only\nwhere its template says it may be. See [`caller`](crate::caller).\n\nA Jev agent declares the tool itself, and gives its own image's\ndigest, which it is told at its registration.",
+    "description": "Which Jev agents the keyring is for.",
     "type": "object",
     "properties": {
       "jev_agent_digest": {
-        "description": "The image of the Jev agent: its manifest digest,\n`<algorithm>:<hex>`. An agent of this image is served the\ntool's tools only where its template's `keyring_manager` is\n`true`. Every other caller is served them.",
+        "description": "The digest of the Jev agent image whose agents sign in from\nthis keyring, as `sha256:…`. A different digest is a different\nkeyring, with a key of its own.",
         "type": "string"
       }
     },
@@ -28,70 +28,101 @@
 ---
 # Jev keyring (unofficial)
 
-The tool that holds what the **Jev agent** signs in with: one
-TypeSafe API key. Every Jev agent comes with it, they all
-share one, and each run signs in from it.
+Holds what the **Jev agents** sign in with: one TypeSafe API key.
+Every agent of one Jev agent image shares one keyring, and each run
+signs in from it.
 
 This image is not made, endorsed or supported by TypeSafe AI.
 
-Source: [github.com/WiggidyW/diverge-jev-unofficial](https://github.com/WiggidyW/diverge-jev-unofficial),
-in the folder [`jev-unofficial-keyring`](https://github.com/WiggidyW/diverge-jev-unofficial/tree/main/jev-unofficial-keyring).
+## Setting it up
 
-Image: [`registry.diverge.network/ronald/jev-unofficial-keyring`](https://diverge.network/registry/ronald/jev-unofficial-keyring).
+Make the keyring for your Jev agent image, and give it to one agent of
+that image:
 
-## Its tools
+```bash
+diverge run tools templates create '{
+  "image": {"digest": "sha256:<the keyring digest the agent's page names>",
+            "references": [{"registry": "registry.diverge.network", "name": "ronald/jev-unofficial-keyring"}]},
+  "extra_memory": 0,
+  "extra_disk": 0,
+  "arguments": {"jev_agent_digest": "sha256:<the Jev agent image's digest>"}
+}'
+# {"created":"<keyring template id>"}
+diverge run agents edit '{"agent":{"name":"<a Jev agent>"},"patch":[{"op":"add","path":"/tools/<keyring template id>","value":{}}]}'
+```
+
+- **`jev_agent_digest`** is the digest of the Jev agent image your
+  agents are made from. It is the keyring's one argument.
+- **Copy the template as it is, and add nothing.** The agents find
+  their keyring by this template: one that differs is another keyring,
+  which no agent signs in from.
+- **Once is enough.** Every agent of that image signs in from it,
+  whether or not you gave it the keyring yourself.
+
+## Using it
+
+Call its tools yourself:
+
+```bash
+K='{"tool":{"template":"<keyring template id>","owner":"template"}}'
+diverge run tools connect call-tool --name set_typesafe_api_key --arguments '{"typesafe_api_key":"<key>"}' "$K"
+diverge run tools connect call-tool --name list_typesafe_api_key_runs --arguments '{"limit":20}' "$K"
+```
+
+A key typed on a command line stays in your shell's history.
 
 | tool | what it does |
 |---|---|
-| `set_typesafe_api_key` | Sets the TypeSafe API key, in place of any set before. Takes `typesafe_api_key`. The runs of the key it replaces are deleted for good. |
-| `list_typesafe_api_key_runs` | Lists the runs made on the API key. Takes a `limit`, and optionally `before_index`. |
+| `set_typesafe_api_key` | Sets the API key, in place of any set before. Takes `typesafe_api_key`. The record of runs made on the key it replaces is deleted. |
+| `list_typesafe_api_key_runs` | Lists the runs made on the key. Takes a `limit`, and optionally `before_index`. |
 
 **No tool shows the key.** It is never returned.
 
-## Runs
-
-Runs are listed newest first, at most `limit` (1 to 1000). To read
-further back, give the `index` of the oldest run you have as
-`before_index`. A run looks like this:
+A listed run, newest first, at most `limit` of them (1 to 1000). To
+read further back, give the `index` of the oldest you have as
+`before_index`:
 
 ```json
-{ "index": 812, "at": "2026-12-03T23:10:00Z", "status": "usage_limited", "partial": true }
+{"index": 812, "at": "2026-12-03T23:10:00Z", "status": "usage_limited", "partial": true}
 ```
 
 | `status` | what happened |
 |---|---|
 | `success` | the run worked |
-| `authorization_failure` | the key was refused |
+| `authorization_failure` | the key was refused: set a working one |
 | `usage_limited` | TypeSafe limited the account: too many requests, or too many tokens, for its plan |
 
 A failure also has `partial`: `true` if the run had gone some way
-before it failed, `false` if it failed up front.
+before it failed.
 
-## Who gets the tools
+## Who can use its tools
 
-- **A Jev agent** gets them only if its template has
-  `keyring_manager: true`. Otherwise it has the keyring and none of
-  its tools.
-- **Anything else that declares the keyring** gets them.
+- **You**, as above.
+- **A Jev agent**, only where its template says
+  `"keyring_manager": true`. It sees them as
+  `jev-unofficial-keyring_set_typesafe_api_key` and
+  `jev-unofficial-keyring_list_typesafe_api_key_runs`. Otherwise it
+  signs in from the keyring and cannot change it.
+- **Any other agent you give the keyring to**, with the same
+  `agents edit` as above. Give it only to an agent you would trust
+  with the key's upkeep.
 
-## Giving another agent the keyring
+## What it is allowed to do
 
-A Jev agent declares the keyring by itself. To let another
-agent set the same key, declare the keyring in that agent's template
-with the same argument: the Jev agent image's digest.
+It asks to read the templates, arguments included, of the agents that
+have it. It reads one thing there: a Jev agent's `keyring_manager`.
 
-```json
-{
-  "image": {
-    "digest": "the digest of this keyring image",
-    "references": [{ "registry": "registry.diverge.network", "name": "ronald/jev-unofficial-keyring" }]
-  },
-  "extra_memory": 0,
-  "extra_disk": 0,
-  "arguments": { "jev_agent_digest": "the digest of the Jev agent image" }
-}
-```
+It has an API, which the Jev agents use by themselves to sign in.
+There is nothing in it for you to call.
 
-The keyring is one for everything that declares it with the same
-argument. A different `jev_agent_digest` is a different
-keyring, with a key of its own.
+## What it keeps
+
+The key, and the record of the runs made on it, until the keyring's
+template is deleted.
+
+A keyring belongs to one digest of the Jev agent image. Agents made
+from another digest, a new release among them, have another keyring,
+which starts empty.
+
+Source: [github.com/WiggidyW/diverge-jev-unofficial](https://github.com/WiggidyW/diverge-jev-unofficial),
+in the folder [`jev-unofficial-keyring`](https://github.com/WiggidyW/diverge-jev-unofficial/tree/main/jev-unofficial-keyring).

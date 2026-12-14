@@ -14,7 +14,7 @@
         "type": "string"
       },
       "keyring_manager": {
-        "description": "Whether the agent may manage the credential in its keyring: set\nthe API key, and list the runs made on it. The agent has the\nkeyring either way. `false` leaves it no tool of the keyring's\nto call. Required: neither is the default.",
+        "description": "Whether the agent itself may change the API key it signs in\nwith: set it, and list the runs made on it. With `false` it\nsigns in from its keyring and cannot change what is in it.",
         "type": "boolean"
       },
       "long_context": {
@@ -61,102 +61,135 @@ An agent whose answers come from **Jev**, TypeSafe AI's model, reached
 with **your own API key**. It answers structured decisions, and
 nothing else: Jev writes no text, so the agent takes no chat.
 
-This image is not made, endorsed or supported by TypeSafe AI. You need
-your own TypeSafe account and API key, and its terms apply to you.
+This image is not made, endorsed or supported by TypeSafe AI. Its
+terms apply to you.
 
-Source: [github.com/WiggidyW/diverge-jev-unofficial](https://github.com/WiggidyW/diverge-jev-unofficial),
-in the folder [`jev-unofficial-agent`](https://github.com/WiggidyW/diverge-jev-unofficial/tree/main/jev-unofficial-agent).
+## Before you start
 
-Image: [`registry.diverge.network/ronald/jev-unofficial-agent`](https://diverge.network/registry/ronald/jev-unofficial-agent).
+A TypeSafe account and its API key. Every run is counted against that
+account.
 
-## What you need
+## Setting it up
 
-A TypeSafe API key, put in the agent's keyring.
+### 1. Make the agent
 
-## Arguments
-
-A minimal template's arguments:
-
-```json
-{
-  "model": "jev-latest",
-  "keyring_manager": false
-}
+```bash
+diverge run agents templates create '{
+  "image": {"digest": "sha256:<this image's digest>",
+            "references": [{"registry": "registry.diverge.network", "name": "ronald/jev-unofficial-agent"}]},
+  "extra_memory": 0,
+  "extra_disk": 0,
+  "arguments": {"model": "jev-latest", "keyring_manager": false}
+}'
+# {"created":"<agent template id>"}
+diverge run agents create '{"template":"<agent template id>","name":"<name>"}'
 ```
 
-- **`model`**, required: the Jev model, as TypeSafe names it. An
-  alias, `jev-latest` or `jev-preview`, moves when TypeSafe moves it.
-  A version, as `jev-1.14.0`, does not.
-- **`keyring_manager`**, required, `true` or `false`: whether the
-  agent itself may change the credential in its keyring. See "The
-  keyring" below.
-- **`long_context`**, `true` or `false`, `false` where absent: asks
-  Jev for its long context, 262k tokens where it otherwise takes 64k
-  for a request and 32k for each question. TypeSafe calls it
-  experimental, and slower and less accurate.
-- **`images`**, `true` or `false`, `false` where absent: lets a
-  decision carry images. TypeSafe calls images experimental. With
-  `false`, a decision that carries one is refused.
+| argument | what it is |
+|---|---|
+| `model` | The Jev model, as TypeSafe names it. An alias, `jev-latest` or `jev-preview`, moves when TypeSafe moves it. A version, as `jev-1.14.0`, does not. Required. |
+| `keyring_manager` | `true` or `false`: whether the agent itself may change the API key it signs in with. Required. |
+| `long_context` | `true` asks Jev for its long context: 262k tokens, where it otherwise takes 64k for a request and 32k for each question. TypeSafe calls it experimental, and slower and less accurate. `false` where left out. |
+| `images` | `true` lets a decision carry images. TypeSafe calls images experimental. With `false`, a decision that carries one is refused. `false` where left out. |
 
-No credential is an argument. Nothing else is taken.
+Any other argument is refused.
 
-## The keyring
+### 2. Put your API key in its keyring
 
-Every agent made from this image comes with a keyring: a tool that
-holds one TypeSafe API key. All of them share it, and sign in from
-it. Its tools set the key and list the runs made on it. Neither shows
-the key.
+Every agent made from this image signs in from one shared keyring, a
+tool of its own image. An agent cannot run until the keyring holds the
+key, so make the keyring and set the key before the first decision:
 
-**Set the key in the keyring before the first run.** An agent whose
-keyring holds none cannot run. Whatever has the keyring's tools can
-set it: an agent with `keyring_manager: true`, or anything else that
-declares the keyring, as its own document says how.
+```bash
+diverge run tools templates create '{
+  "image": {"digest": "sha256:30655c42506b4588397fa4e2d4133f168c3abbefd6b03718d6fc77262c27650b",
+            "references": [{"registry": "registry.diverge.network", "name": "ronald/jev-unofficial-keyring"}]},
+  "extra_memory": 0,
+  "extra_disk": 0,
+  "arguments": {"jev_agent_digest": "sha256:<this image's digest>"}
+}'
+# {"created":"<keyring template id>"}
+diverge run agents edit '{"agent":{"name":"<name>"},"patch":[{"op":"add","path":"/tools/<keyring template id>","value":{}}]}'
+diverge run tools connect call-tool --name set_typesafe_api_key \
+  --arguments '{"typesafe_api_key":"<key>"}' \
+  '{"tool":{"template":"<keyring template id>","owner":"template"}}'
+```
 
-`keyring_manager` decides whether the agent itself gets those tools.
-With `false` it signs in from the keyring and cannot change what is in
-it. With `true` it can.
+- **Copy the keyring's template as it is**, with the same digest of
+  this image you gave the agent. The agent finds its keyring by that
+  template: one that differs is another keyring, which no agent signs
+  in from.
+- **This is done once.** Every later agent of this image shares the
+  same keyring, and needs no step 2.
+- **A key typed on a command line stays in your shell's history.**
 
 ## Using it
 
-- **It answers structured decisions.** It takes no chat message.
-- **A decision is put to Jev whole**: its content as Jev's state, and
-  each question as a question of Jev's.
+Send it a structured decision:
 
-  | a question | is Jev's | and is answered with |
-  |---|---|---|
-  | a noul | `noul` | its one probability |
-  | a choice | `choice`, its options as the criteria | a probability for each option |
-  | a score | `score`, its levels as the criteria | a probability for each level |
+```bash
+diverge run agents message '{"agent":{"name":"<name>"},"type":"structured_decisions","watch":true,
+  "content":[{"type":"text","text":"Review this pull request."}],
+  "questions":[
+    {"id":"verdict","type":"choice","instructions":[{"type":"text","text":"What should happen?"}],
+     "options":[{"value":"merge"},{"value":"revise"}]}
+  ]}'
+```
+
+| a question | is answered with |
+|---|---|
+| a `noul` | its one probability |
+| a `choice` | a probability for each option |
+| a `score` | a probability for each level |
 
 - **The answers are Jev's probabilities, and nothing made of them.**
-  What Jev makes of them itself, its pick, its score and its
-  confidence, is not passed on.
+  Jev's own pick, score and confidence are not passed on.
+- **Every question is answered by itself.** One question's answer does
+  not bear on another's.
 - **It takes text, and images where `images` is `true`**: PNG and
   JPEG, in a decision's content, in a question's instructions, and in
   a choice's options and a score's levels. It takes no audio and no
   files.
-- **It keeps nothing.** Each decision is answered from what it
-  carries: the agent has no conversation, and no memory of the last
-  one.
 - **A run says which model answered**, as a notification: the version
   TypeSafe resolved the name to, and the tokens it counted.
 
 ## What to know before you rely on it
 
-- **Jev has limits a decision may pass.** A choice has 255 options at
-  most, and a score has 2 to 10 levels. A decision past either is
-  refused before Jev is asked, with which question and why.
-- **Jev's own limits on size and on images are Jev's to enforce.** A
-  decision too long for its context, or an image it will not take, is
-  refused by Jev, and the run's fatal notification carries what it
-  said.
+- **A choice has 255 options at most, and a score has 2 to 10
+  levels.** A decision past either is refused before Jev is asked,
+  with which question and why.
+- **A decision too long for Jev, or an image it will not take, is
+  refused by Jev.** The run's error carries what it said.
 - **Where Jev says to wait, the agent waits and asks again**, five
-  times in all. A run that is still told to wait fails.
-- **A run fails if the key is refused, or the account is limited.**
-  The run's fatal notification carries what TypeSafe said, and the
-  keyring's run history records which of the two it was.
-- **Every question is answered by itself.** Jev does not let one
-  question's answer bear on another's.
+  times in all. A run still told to wait then fails.
 - **TypeSafe says Jev leans toward a choice's first option**, reads
   instructions literally, and is weak at arithmetic and at comparing
-  dates. What it is asked is best written with that in mind.
+  dates. Write what you ask with that in mind.
+
+## What it is allowed to do
+
+It asks to use the API of the tools it has, which is how it signs in
+from its keyring. It asks the daemon for nothing else.
+
+With `keyring_manager: true` the agent can also set the API key, and
+list the runs made on it. It is never shown the key.
+
+## What it keeps
+
+Nothing. Each decision is answered from what it carries: the agent has
+no conversation, and no memory of the last one.
+
+A new release of this image is a new keyring. Agents made from another
+digest of this image do not share this one's key: do step 2 again for
+them.
+
+## If it does not run
+
+| what you see | why | what to do |
+|---|---|---|
+| The run fails with "the keyring holds no TypeSafe API key: set one in it" | No key was set, or it was set in a keyring made from another template | Step 2 again, exactly as written. `diverge run agents get '{"agent":{"name":"<name>"}}'` shows the same id under `dependencies` and under `tools` when it is right |
+| The run fails with what TypeSafe said | The key was refused, or the account is limited. The keyring's list of runs says which | Set a working key, or wait out the limit |
+| A chat message is refused | The agent takes structured decisions only | Send a decision |
+
+Source: [github.com/WiggidyW/diverge-jev-unofficial](https://github.com/WiggidyW/diverge-jev-unofficial),
+in the folder [`jev-unofficial-agent`](https://github.com/WiggidyW/diverge-jev-unofficial/tree/main/jev-unofficial-agent).
