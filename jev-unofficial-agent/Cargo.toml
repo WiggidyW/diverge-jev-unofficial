@@ -2,7 +2,7 @@
 name = "jev-unofficial-agent"
 # The image's version: what its release is tagged, beside `latest`. The
 # release reads it from here.
-version = "1.0.1"
+version = "1.0.2"
 edition.workspace = true
 authors.workspace = true
 description = "An unofficial agent container for Diverge that puts a structured decision to TypeSafe's Jev and answers with its probabilities"
