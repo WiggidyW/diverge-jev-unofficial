@@ -150,8 +150,11 @@ diverge run agents message '{"agent":{"name":"<name>"},"type":"structured_decisi
   JPEG, in a decision's content, in a question's instructions, and in
   a choice's options and a score's levels. It takes no audio and no
   files.
-- **A run says which model answered**, as a notification: the version
-  TypeSafe resolved the name to, and the tokens it counted.
+- **Decisions sent together are asked together.** Each is answered as
+  soon as Jev answers it, whatever order that is.
+- **Each decision says which model answered**, as a notification
+  carrying the decision's `key`: the version TypeSafe resolved the name
+  to, and the tokens it counted.
 
 ## What to know before you rely on it
 
@@ -159,7 +162,8 @@ diverge run agents message '{"agent":{"name":"<name>"},"type":"structured_decisi
   levels.** A decision past either is refused before Jev is asked,
   with which question and why.
 - **A decision too long for Jev, or an image it will not take, is
-  refused by Jev.** The run's error carries what it said.
+  refused by Jev.** A notification under the decision's `key` carries
+  what it said, and the run ends with an error naming the decision.
 - **Where Jev says to wait, the agent waits and asks again**, five
   times in all. A run still told to wait then fails.
 - **TypeSafe says Jev leans toward a choice's first option**, reads

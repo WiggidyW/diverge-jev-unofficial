@@ -11,17 +11,27 @@
 //!    /run` on one decision puts it to TypeSafe's Jev: see
 //!    [`jev`]. A run on chat messages, or on nothing, is refused, as
 //!    the image's document says it would be.
-//! 2. **A run is three chunks at most**, as server-sent events: the
-//!    decision, said back, which is its delivery; a notification of
-//!    the model that answered and what it counted; and the answers.
-//!    Then the stream ends.
+//! 2. **A run takes decisions while it is open.** The one it began
+//!    with, and each `POST /enqueue` hands it, are put to Jev at once,
+//!    beside one another. Each has, as server-sent events: the
+//!    decision, said back when the run takes it, which is its
+//!    delivery; once Jev has answered, a notification of the model
+//!    that answered and what it counted; and the answers, under the
+//!    decision's key. Decisions finish in whatever order Jev answers.
 //! 3. **What fails before the stream is a status and a reason**:
 //!    arguments that are no agent's, a decision Jev would not take, a
-//!    keyring that does not answer or holds no key.
-//! 4. **What fails after it is a fatal notification**, with what Jev
-//!    said, and then the stream's end.
+//!    keyring that does not answer or holds no key. A decision Jev
+//!    would not take is refused at `POST /enqueue` the same.
+//! 4. **What fails after it is the decision's own**: a notification,
+//!    not fatal, with what Jev said, under the decision's key. Once
+//!    the run ends, one fatal notification names every decision left
+//!    unanswered.
 //! 5. **One run at a time**, the lock held for exactly the stream's
-//!    life. Nothing is enqueued onto a run: a decision is alone.
+//!    life. The run ends at its last look: once no decision is with
+//!    Jev, under the lock every `POST /enqueue` takes, it takes a
+//!    decision still queued, or closes. A `POST /enqueue` after the
+//!    close, or to no run, is `409` `{"kind":"closed"}`, and the proxy
+//!    starts the next run with it. A chat is refused.
 //! 6. **It keeps nothing.** A decision is answered from what it
 //!    carries, so the agent has no history and no database.
 //! 7. **Its key is its keyring's**, asked for at the start of every
@@ -48,12 +58,16 @@ use std::io::Write as _;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
-use diverge_sdk::container_proxy::inside::agent::run;
+use diverge_sdk::container_proxy::inside::agent::{enqueue, run};
 use diverge_sdk::container_proxy::inside::register;
 use diverge_sdk::container_proxy::inside::register::response::Response;
 use diverge_sdk::provider::endpoints::containers::agents::run::server::response::{AgenticLoopChunk, NotificationChunk, StructuredDecisionsResponseChunk, UserStructuredDecisionsChunk};
-use futures_util::Stream;
+use diverge_sdk::shared::containers::structured_decisions::Decision;
+use futures_util::stream::FuturesUnordered;
+use futures_util::{Stream, StreamExt as _};
 use serde_json::{Value, json};
+use tokio::sync::Mutex;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::agent::Agent;
 use crate::claim::Claim;
@@ -110,7 +124,11 @@ fn refused(status: StatusCode, kind: &str, error: impl Into<Value>) -> Refusal {
     (status, Json(json!({ "kind": kind, "error": error.into() })))
 }
 
-/// `POST /run`: one decision, put to Jev. Rules 1 to 5 and 7.
+/// Where `POST /enqueue` hands the open run its decisions, each as Jev
+/// is asked it: `None` while no run is open. Rule 5.
+static OPEN: Mutex<Option<UnboundedSender<(Decision, jev::Asked)>>> = Mutex::const_new(None);
+
+/// `POST /run`: decisions, put to Jev. Rules 1 to 5 and 7.
 async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stream<Item = Result<Event, Infallible>>>, Refusal> {
     // Rule 1, before anything is claimed, so nothing is to undo.
     let decision = match request {
@@ -135,22 +153,62 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
     let Some(credential) = credential else {
         return Err(refused(StatusCode::INTERNAL_SERVER_ERROR, "credentials", "the keyring holds no TypeSafe API key: set one in it"));
     };
+    let (queue, mut queued) = unbounded_channel();
+    *OPEN.lock().await = Some(queue);
     Ok(Sse::new(async_stream::stream! {
         // The lock lives here now: it drops when the stream does.
         let _claim = claim;
-        // Rule 2: the decision, said back, is its delivery.
-        yield Ok(event(&AgenticLoopChunk::UserStructuredDecisions(UserStructuredDecisionsChunk { r#type: Default::default(), decision, meta: None })));
-        match jev::ask(jev::BASE, &credential.credential, &agent, &asked).await {
-            Ok(said) => {
-                yield Ok(event(&notification(json!({ "kind": "jev", "model": said.model, "usage": said.usage }), false)));
-                yield Ok(event(&AgenticLoopChunk::StructuredDecisionsResponse(StructuredDecisionsResponseChunk { r#type: Default::default(), decisions: said.answers, meta: None })));
-                reported(&credential, &agent.model, None).await;
+        let mut working = FuturesUnordered::new();
+        let mut unanswered: Vec<String> = Vec::new();
+        let mut next = Some((decision, asked));
+        loop {
+            // Rule 2: a decision taken is said back, which is its
+            // delivery, and put to Jev.
+            if let Some((decision, asked)) = next.take() {
+                let key = decision.key.clone();
+                yield Ok(event(&AgenticLoopChunk::UserStructuredDecisions(UserStructuredDecisionsChunk { r#type: Default::default(), decision, meta: None })));
+                let (credential, agent) = (&credential, &agent);
+                working.push(async move { (key, jev::ask(jev::BASE, &credential.credential, agent, &asked).await) });
             }
-            // Rule 4.
-            Err(error) => {
-                yield Ok(event(&notification(error.message(), true)));
-                reported(&credential, &agent.model, Some(&error)).await;
+            if working.is_empty() {
+                // Rule 5: the last look.
+                let mut open = OPEN.lock().await;
+                match queued.try_recv() {
+                    Ok(taken) => next = Some(taken),
+                    Err(_) => {
+                        *open = None;
+                        break;
+                    }
+                }
+                continue;
             }
+            let finished = tokio::select! {
+                Some(taken) = queued.recv() => {
+                    next = Some(taken);
+                    None
+                }
+                Some(finished) = working.next() => Some(finished),
+            };
+            let Some((key, said)) = finished else { continue };
+            match said {
+                Ok(said) => {
+                    yield Ok(event(&notification(json!({ "kind": "jev", "key": key, "model": said.model, "usage": said.usage }), false)));
+                    yield Ok(event(&AgenticLoopChunk::StructuredDecisionsResponse(StructuredDecisionsResponseChunk { r#type: Default::default(), key: Some(key), decisions: said.answers, meta: None })));
+                    reported(&credential, &agent.model, None).await;
+                }
+                // Rule 4.
+                Err(error) => {
+                    let mut message = error.message();
+                    message["key"] = Value::String(key.clone());
+                    yield Ok(event(&notification(message, false)));
+                    reported(&credential, &agent.model, Some(&error)).await;
+                    unanswered.push(key);
+                }
+            }
+        }
+        // Rule 4: the run's end names what it could not answer.
+        if !unanswered.is_empty() {
+            yield Ok(event(&notification(json!({ "kind": "unanswered", "keys": unanswered }), true)));
         }
     }))
 }
@@ -207,12 +265,27 @@ async fn register(Json(request): Json<register::request::Request>) -> Result<(St
     }
 }
 
-/// `POST /enqueue`: refused. Rule 5: a decision is alone in its run,
-/// and this agent takes no chat, so there is never a run to add to.
-/// The answer is the one the proxy keeps a batch on: `409`
-/// `{"kind":"closed"}`.
-async fn enqueue() -> Refusal {
-    refused(StatusCode::CONFLICT, "closed", "this agent's runs take nothing more: each is one structured decision")
+/// `POST /enqueue`: a decision joins the open run. Rules 1, 3 and 5.
+async fn enqueue(Json(request): Json<enqueue::request::Request>) -> Result<StatusCode, Refusal> {
+    let decision = match request {
+        enqueue::request::Request::StructuredDecisions(decision) => decision,
+        enqueue::request::Request::Chat { .. } => return Err(refused(StatusCode::BAD_REQUEST, "content", "this agent answers structured decisions, and takes no chat")),
+    };
+    // No run is open before the registration.
+    let Some(agent) = registration::registered() else {
+        return Err(closed());
+    };
+    let asked = jev::asked(&agent, &decision).map_err(|why| refused(StatusCode::BAD_REQUEST, "content", why))?;
+    match OPEN.lock().await.as_ref() {
+        Some(open) if open.send((decision, asked)).is_ok() => Ok(StatusCode::NO_CONTENT),
+        _ => Err(closed()),
+    }
+}
+
+/// The answer the proxy keeps a decision on, and starts the next run
+/// with: `409` `{"kind":"closed"}`.
+fn closed() -> Refusal {
+    (StatusCode::CONFLICT, Json(json!({ "kind": "closed" })))
 }
 
 /// One chunk, as the event that carries it: its JSON as the data.
@@ -257,6 +330,17 @@ mod tests {
         assert_eq!((stated["memory"].clone(), stated["disk"].clone()), (json!(100_663_296u64), json!(268_435_456u64)));
         // Its `schema` is the program's, so the two cannot disagree.
         assert_eq!(stated["schema"], serde_json::to_value(schemars::schema_for!(Agent)).expect("JSON"));
+    }
+
+    /// Rules 1 and 5: a chat is refused, and a decision finds no run
+    /// open before the registration.
+    #[tokio::test]
+    async fn enqueue_refuses_chat_and_finds_no_run() {
+        let chat = serde_json::from_value(json!({ "type": "chat", "messages": [] })).expect("a chat");
+        assert_eq!(enqueue(Json(chat)).await.expect_err("a chat").0, StatusCode::BAD_REQUEST);
+        let decision = serde_json::from_value(json!({ "type": "structured_decisions", "key": "k", "content": [], "questions": [] })).expect("a decision");
+        let (status, Json(said)) = enqueue(Json(decision)).await.expect_err("no run");
+        assert_eq!((status, said), (StatusCode::CONFLICT, json!({ "kind": "closed" })));
     }
 
     #[test]
