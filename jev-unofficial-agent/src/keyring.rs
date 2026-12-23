@@ -39,7 +39,7 @@ const REPOSITORY: &str = "ronald/jev-unofficial-keyring";
 /// image and its keyring's are released as a pair, the keyring first,
 /// and this is set to what that release published before the agent
 /// is released. Version 1.0.2.
-const KEYRING_DIGEST: &str = "sha256:f707ab8737ed249a72e4e089bd5284807d8c151cae40b1683507e814c20874fe";
+const KEYRING_DIGEST: &str = "sha256:e22703f156b99a5911b3debc7594290a24daf5fe412b5a209b9ed1b1a72b689c";
 
 /// The tool template the agent declares: the keyring's image, with
 /// nothing beyond what the image needs, no mount, and as its one
