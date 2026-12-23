@@ -173,7 +173,7 @@ diverge run agents message '{"agent":{"name":"<name>"},"type":"structured_decisi
 ## What it is allowed to do
 
 It asks to use the API of the tools it has, which is how it signs in
-from its keyring. It asks the daemon for nothing else.
+from its keyring. It asks the civilization for nothing else.
 
 With `keyring_manager: true` the agent can also set the API key, and
 list the runs made on it. It is never shown the key.

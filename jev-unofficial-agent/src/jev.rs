@@ -26,7 +26,7 @@
 //! 7. **An answer is Jev's probabilities, and nothing made of them**:
 //!    a noul's one number, a choice's by option, a score's by level.
 //!    What Jev makes of them itself, its pick, its score and its
-//!    confidence, is not passed on: the daemon computes its own.
+//!    confidence, is not passed on: the civilization computes its own.
 //! 8. **An image is PNG or JPEG**, and is taken only where the agent's
 //!    arguments opt in to images. What else a decision carries beside
 //!    text, the image's document says is not taken, and is refused.

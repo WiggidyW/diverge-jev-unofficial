@@ -1,10 +1,10 @@
 //! The keyring's API: what a Jev agent signs in with, and
 //! what became of it.
 //!
-//! Two requests, beneath `/api`, which the daemon carries from an
+//! Two requests, beneath `/api`, which the civilization carries from an
 //! agent to this program. The rules:
 //!
-//! 1. **Only a Jev agent is answered.** The daemon stamps
+//! 1. **Only a Jev agent is answered.** The civilization stamps
 //!    each request with who is asking, in its `diverge.network`
 //!    header, and the asker is read from that and never from what
 //!    the request says of itself. An agent whose image is the
@@ -137,12 +137,12 @@ fn agent(headers: &HeaderMap) -> Result<(), Refusal> {
     let stamp = headers
         .get(diverge_sdk::shared::mcp::KEY)
         .and_then(|stamp| stamp.to_str().ok())
-        .ok_or_else(|| refused(StatusCode::FORBIDDEN, "forbidden", "the request carries no stamp of the daemon's"))?;
+        .ok_or_else(|| refused(StatusCode::FORBIDDEN, "forbidden", "the request carries no stamp of the civilization's"))?;
     match serde_json::from_str::<Caller>(stamp) {
         Ok(Caller::Agent(agent)) if agent.image.digest == arguments.jev_agent_digest => Ok(()),
         Ok(Caller::Agent(_)) => Err(refused(StatusCode::FORBIDDEN, "forbidden", "an agent of another image than the one this keyring is for")),
         Ok(_) => Err(refused(StatusCode::FORBIDDEN, "forbidden", "not an agent")),
-        Err(_) => Err(refused(StatusCode::FORBIDDEN, "forbidden", "the daemon's stamp does not read as a caller")),
+        Err(_) => Err(refused(StatusCode::FORBIDDEN, "forbidden", "the civilization's stamp does not read as a caller")),
     }
 }
 
@@ -160,7 +160,7 @@ fn store(failure: crate::failure::Failure) -> Refusal {
 pub async fn credentials(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json(asked): Json<Value>) -> Result<Json<Value>, Refusal> {
     agent(&headers)?;
     let _: Asked = body(asked)?;
-    let key = state.store.order(state.daemon.client()).await.map_err(store)?;
+    let key = state.store.order(state.civilization.client()).await.map_err(store)?;
     let credentials: Vec<Credential> = key.into_iter().map(|key| Credential { kind: Kind::TypesafeApiKey, id: key.id, credential: key.secret }).collect();
     Ok(Json(json!({ "credentials": credentials })))
 }
@@ -174,7 +174,7 @@ pub async fn reports(Shared(state): Shared<Arc<State>>, headers: HeaderMap, Json
     if (report.status == Status::Success) != report.partial.is_none() {
         return Err(refused(StatusCode::BAD_REQUEST, "body", "`partial` is given with a failure, and only with one"));
     }
-    let there = state.store.report(state.daemon.client(), report.id, report.status.stored(), report.partial).await.map_err(store)?;
+    let there = state.store.report(state.civilization.client(), report.id, report.status.stored(), report.partial).await.map_err(store)?;
     if there {
         Ok(StatusCode::NO_CONTENT)
     } else {

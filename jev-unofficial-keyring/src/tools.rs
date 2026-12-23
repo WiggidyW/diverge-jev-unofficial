@@ -84,7 +84,7 @@ pub async fn set_typesafe_api_key(state: &State, parameters: SetTypesafeApiKey) 
     if parameters.typesafe_api_key.is_empty() {
         return Err(Failure::Empty("typesafe_api_key"));
     }
-    state.store.set_api_key(state.daemon.client(), &parameters.typesafe_api_key).await?;
+    state.store.set_api_key(state.civilization.client(), &parameters.typesafe_api_key).await?;
     Ok(Done {})
 }
 
@@ -93,6 +93,6 @@ pub async fn list_typesafe_api_key_runs(state: &State, parameters: ListTypesafeA
     if parameters.limit == 0 || parameters.limit > MOST {
         return Err(Failure::Parameters(format!("`limit` is at least 1 and at most {MOST}")));
     }
-    let listed = state.store.runs(state.daemon.client(), parameters.before_index, i64::from(parameters.limit)).await?;
+    let listed = state.store.runs(state.civilization.client(), parameters.before_index, i64::from(parameters.limit)).await?;
     Ok(Runs { runs: listed.into_iter().map(|run| Run { index: run.index, at: run.at, status: run.status, partial: run.partial }).collect() })
 }
