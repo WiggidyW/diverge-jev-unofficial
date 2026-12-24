@@ -28,8 +28,8 @@ takes nothing below this line but the table of digests.
 
 | image | where | version | digest |
 |---|---|---|---|
-| the keyring | [`registry.diverge.network/ronald/jev-unofficial-keyring`](https://diverge.network/registry/ronald/jev-unofficial-keyring) | 1.0.1 | `sha256:fd194244e47328a5b4618b227071a33ffc82f5faf7a584035c2148521243e237` |
-| the agent | [`registry.diverge.network/ronald/jev-unofficial-agent`](https://diverge.network/registry/ronald/jev-unofficial-agent) | 1.0.1 | `sha256:3226747519bcefa8ddc4cb768744cc7d32456d50b1304ddc7b5f36599b8c4172` |
+| the keyring | [`registry.diverge.network/ronald/jev-unofficial-keyring`](https://diverge.network/registry/ronald/jev-unofficial-keyring) | 1.0.4 | `sha256:e84f5e8ec2cfef3f58509bd0b130f216d30a188cfbb0ccbab506545b040699c3` |
+| the agent | [`registry.diverge.network/ronald/jev-unofficial-agent`](https://diverge.network/registry/ronald/jev-unofficial-agent) | 1.0.4 | `sha256:1fe2dd050f6cf59416e2b5bdcc6f789aeb34b4600bdc01bfd237c20a9eabf4b2` |
 
 Each image is built for `linux/amd64` and `linux/arm64`. Each image's
 document states its arguments in full, with their schema:
