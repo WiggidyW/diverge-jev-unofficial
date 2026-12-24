@@ -107,7 +107,7 @@ to that agent:
 
 ```bash
 diverge run tools templates create '{
-  "image": {"digest": "sha256:e84f5e8ec2cfef3f58509bd0b130f216d30a188cfbb0ccbab506545b040699c3",
+  "image": {"digest": "sha256:0804d6d84284f6236abc4597a937cc0a5750dbb620fa1ae10c740feb0db0273c",
             "references": [{"registry": "registry.diverge.network", "name": "ronald/jev-unofficial-keyring"}]},
   "extra_memory": 0,
   "extra_disk": 0,
