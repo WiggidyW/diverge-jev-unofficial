@@ -167,7 +167,10 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
                 let key = decision.key.clone();
                 yield Ok(event(&AgenticLoopChunk::UserStructuredDecisions(UserStructuredDecisionsChunk { r#type: Default::default(), decision, meta: None })));
                 let (credential, agent) = (&credential, &agent);
-                working.push(async move { (key, jev::ask(jev::BASE, &credential.credential, agent, &asked).await) });
+                working.push(async move {
+                    let limited = || reported(agent, credential, keyring::Status::UsageLimited);
+                    (key, jev::ask(jev::BASE, &credential.credential, agent, &asked, limited).await)
+                });
             }
             if working.is_empty() {
                 // Rule 5: the last look.
@@ -193,14 +196,16 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
                 Ok(said) => {
                     yield Ok(event(&notification(json!({ "kind": "jev", "key": key, "model": said.model, "usage": said.usage }), false)));
                     yield Ok(event(&AgenticLoopChunk::StructuredDecisionsResponse(StructuredDecisionsResponseChunk { r#type: Default::default(), key: Some(key), decisions: said.answers, meta: None })));
-                    reported(&agent, &credential, None).await;
+                    reported(&agent, &credential, keyring::Status::Success).await;
                 }
                 // Rule 4.
                 Err(error) => {
                     let mut message = error.message();
                     message["key"] = Value::String(key.clone());
                     yield Ok(event(&notification(message, false)));
-                    reported(&agent, &credential, Some(&error)).await;
+                    if key_refused(&error) {
+                        reported(&agent, &credential, keyring::Status::AuthorizationFailure).await;
+                    }
                     unanswered.push(key);
                 }
             }
@@ -212,33 +217,22 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
     }))
 }
 
-/// What a failure is, as far as the key goes: the key refused, the
-/// account limited, or neither. Read from the status TypeSafe gives,
-/// never from an error's wording: `401` is the key refused, and `429`,
-/// once it has been waited on as often as it is, is the account
-/// limited.
-fn status(error: &jev::Error) -> Option<keyring::Status> {
-    match error {
-        jev::Error::Status { code: 401, .. } => Some(keyring::Status::AuthorizationFailure),
-        jev::Error::Status { code: 429, .. } => Some(keyring::Status::UsageLimited),
-        _ => None,
-    }
+/// Whether a failure is the key's: read from the status TypeSafe
+/// gives, `401`, never from an error's wording.
+fn key_refused(error: &jev::Error) -> bool {
+    matches!(error, jev::Error::Status { code: 401, .. })
 }
 
-/// Tell the keyring what became of the run on `credential`, and wait
-/// for it: the last thing a run does. Rule 7. A run that ended with
-/// no error is a `success`; one that failed for the key is told as
-/// that; one that failed for anything else is not told, since the key
-/// was not at fault. A failure is never partial: a decision is
-/// answered whole or not at all.
-async fn reported(agent: &Agent, credential: &keyring::Credential, error: Option<&jev::Error>) {
-    let (status, partial) = match error {
-        None => (keyring::Status::Success, None),
-        Some(error) => match status(error) {
-            Some(status) => (status, Some(false)),
-            None => return,
-        },
-    };
+/// Tell the keyring what became of a decision put to Jev on
+/// `credential`, and wait for it. Rule 7. One that was answered is a
+/// `success`; one that failed for the key is an `authorization_failure`;
+/// one Jev says to wait with, for the account is limited, is
+/// `usage_limited`, once, and is told again when it ends; one that
+/// failed for anything else is not told, since the key was not at
+/// fault. A failure is never partial: a decision is answered whole or
+/// not at all.
+async fn reported(agent: &Agent, credential: &keyring::Credential, status: keyring::Status) {
+    let partial = (status != keyring::Status::Success).then_some(false);
     keyring::report(&agent.keyring, keyring::Report { kind: credential.kind, id: credential.id, model: agent.model.clone(), status, partial }).await;
 }
 
@@ -338,12 +332,11 @@ mod tests {
     }
 
     #[test]
-    fn only_the_keys_own_failures_are_told_to_the_keyring() {
+    fn only_the_keys_own_refusal_is_told_as_one() {
         let refused = |code: u16| jev::Error::Status { code, body: String::new() };
-        assert_eq!(status(&refused(401)), Some(keyring::Status::AuthorizationFailure));
-        assert_eq!(status(&refused(429)), Some(keyring::Status::UsageLimited));
-        for other in [refused(400), refused(422), refused(529), jev::Error::Reach("no network".to_owned())] {
-            assert_eq!(status(&other), None, "{other:?}");
+        assert!(key_refused(&refused(401)));
+        for other in [refused(400), refused(422), refused(500), jev::Error::Reach("no network".to_owned())] {
+            assert!(!key_refused(&other), "{other:?}");
         }
     }
 }

@@ -26,3 +26,5 @@ tokio = { version = "1.54.1", default-features = false, features = ["macros", "n
 async-stream = "0.3.6"
 reqwest = { version = "0.12.28", default-features = false, features = ["charset", "http2", "rustls-tls", "json"] }
 sha2 = "0.11.1"
+# A `retry-after` that names a date.
+httpdate = "1.0.3"

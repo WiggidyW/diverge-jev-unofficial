@@ -174,8 +174,8 @@ Send it a structured decision, such as this one:
 - **A decision too long for Jev, or an image it will not take, is
   refused by Jev.** A notification under the decision's `key` carries
   what it said, and the run ends with an error naming the decision.
-- **Where Jev says to wait, the agent waits and asks again**, five
-  times in all. A run still told to wait then fails.
+- **Where Jev says to wait, the agent waits as long as it says and asks
+  again**, however often that is. The decision has no answer until then.
 - **TypeSafe says Jev leans toward a choice's first option**, reads
   instructions literally, and is weak at arithmetic and at comparing
   dates. Write what you ask with that in mind.
@@ -212,7 +212,8 @@ and set the key in it.
 | The run fails with "the civilization has no keyring made from the template" | No agent has ever had the keyring `keyring` names | Attach the keyring to an agent, and set the key in it |
 | The run fails with "an agent of another image than the one this keyring is for" | The keyring's `jev_agent_digest` is another image's | Make a keyring with this image's digest |
 | The run fails with "the keyring holds no TypeSafe API key: set one in it" | No key was set in the keyring the agent names | Set the key in it |
-| The run fails with what TypeSafe said | The key was refused, or the account is limited. The keyring's list of runs says which | Set a working key, or wait out the limit |
+| The run fails with what TypeSafe said | It refused the key or the decision. The keyring's list of runs shows an `authorization_failure` where it was the key | Set a working key, or change the decision |
+| A decision has no answer for a long time | TypeSafe limits the account, or is overloaded, and says to wait. The keyring's list of runs shows a `usage_limited` where it is the account | Wait, or raise the account's limit |
 | A chat message is refused | The agent takes structured decisions only | Send a decision |
 
 Source: [github.com/WiggidyW/diverge-jev-unofficial](https://github.com/WiggidyW/diverge-jev-unofficial),

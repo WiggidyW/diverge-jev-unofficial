@@ -84,7 +84,7 @@ read further back, give the `index` of the oldest you have as
 |---|---|
 | `success` | the run worked |
 | `authorization_failure` | the key was refused: set a working one |
-| `usage_limited` | TypeSafe limited the account: too many requests, or too many tokens, for its plan |
+| `usage_limited` | TypeSafe limited the account: too many requests, or too many tokens, for its plan. The decision waits, and is listed again when it ends |
 
 A failure also has `partial`: `true` if the run had gone some way
 before it failed.

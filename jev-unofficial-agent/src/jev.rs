@@ -33,10 +33,11 @@
 //! 9. **What Jev would not take is refused before it is asked**, in
 //!    words that say which question and why.
 //! 10. **Jev saying to wait is waited on**: a `429` or a `529` is asked
-//!     again, [`TRIES`] times in all, after what its `retry-after`
-//!     says, or after a pause that doubles.
+//!     again, for as long as Jev says to wait, each time after what its
+//!     `retry-after` says, or, where it says nothing, after a pause
+//!     that doubles up to [`LONGEST`].
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use diverge_sdk::shared::containers::structured_decisions::{Answer, Decision, Question};
 use indexmap::IndexMap;
@@ -58,10 +59,8 @@ const OPTIONS: usize = 255;
 /// How many levels a score of Jev's has at most: rule 5.
 const LEVELS: usize = 10;
 
-/// How many times Jev is asked, where it says to wait: rule 10.
-pub const TRIES: u32 = 5;
-
-/// The longest one wait is: rule 10.
+/// The longest pause before asking again where Jev does not say how
+/// long to wait: rule 10.
 const LONGEST: Duration = Duration::from_secs(30);
 
 /// The most of a refusal's body that is kept.
@@ -268,18 +267,25 @@ impl Error {
 }
 
 /// How long to wait before asking again, after the `tried`th try:
-/// what `retry_after` says, in seconds, or a pause that doubles from
-/// one second. Rule 10.
+/// what `retry_after` says, in seconds or as a date, however long that
+/// is; or, where it says neither, a pause that doubles from one second
+/// up to [`LONGEST`]. Rule 10.
 fn pause(tried: u32, retry_after: Option<&str>) -> Duration {
-    let said = retry_after.and_then(|seconds| seconds.trim().parse::<f64>().ok()).filter(|seconds| seconds.is_finite() && *seconds >= 0.0).map(Duration::from_secs_f64);
-    said.unwrap_or_else(|| Duration::from_secs(1 << tried.min(5))).min(LONGEST)
+    let said = retry_after.map(str::trim).and_then(|said| match said.parse::<f64>() {
+        Ok(seconds) => Duration::try_from_secs_f64(seconds).ok(),
+        // A date already past is no wait at all.
+        Err(_) => httpdate::parse_http_date(said).ok().map(|date| date.duration_since(SystemTime::now()).unwrap_or_default()),
+    });
+    said.unwrap_or_else(|| Duration::from_secs(1 << tried.min(5)).min(LONGEST))
 }
 
 /// Put what was `asked` to Jev at `base`, with `api_key`, and answer
-/// what it said: rules 7 and 10.
-pub async fn ask(base: &str, api_key: &str, agent: &Agent, asked: &Asked) -> Result<Said, Error> {
+/// what it said: rules 7 and 10. `limited` is run once, when Jev first
+/// answers `429`: the account is limited, and the decision waits.
+pub async fn ask<Told: Future<Output = ()>>(base: &str, api_key: &str, agent: &Agent, asked: &Asked, limited: impl FnOnce() -> Told) -> Result<Said, Error> {
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).timeout(Duration::from_secs(300)).build().map_err(|error| Error::Reach(error.to_string()))?;
-    let mut tried = 0;
+    let mut tried: u32 = 0;
+    let mut limited = Some(limited);
     loop {
         let mut request = http.post(format!("{base}{PATH}")).bearer_auth(api_key).json(&asked.body);
         // What TypeSafe has an account opt in to, by a header.
@@ -293,14 +299,19 @@ pub async fn ask(base: &str, api_key: &str, agent: &Agent, asked: &Asked) -> Res
         let code = answered.status().as_u16();
         let retry_after = answered.headers().get("retry-after").and_then(|value| value.to_str().ok()).map(str::to_owned);
         let body = answered.text().await.map_err(|error| Error::Reach(format!("Jev's answer was not read: {error}")))?;
-        tried += 1;
         match code {
             200 => {
                 let answered: Value = serde_json::from_str(&body).map_err(|error| Error::Reach(format!("Jev's answer is not JSON: {error}")))?;
                 return said(asked, &answered).map_err(Error::Reach);
             }
             // Rule 10.
-            429 | 529 if tried < TRIES => tokio::time::sleep(pause(tried - 1, retry_after.as_deref())).await,
+            429 | 529 => {
+                if code == 429 && let Some(limited) = limited.take() {
+                    limited().await;
+                }
+                tokio::time::sleep(pause(tried, retry_after.as_deref())).await;
+                tried = tried.saturating_add(1);
+            }
             code => return Err(Error::Status { code, body: body.chars().take(MOST).collect() }),
         }
     }
@@ -443,7 +454,13 @@ mod tests {
     #[test]
     fn a_wait_is_what_jev_says_or_doubles() {
         assert_eq!((pause(0, None), pause(1, None), pause(3, None), pause(9, None)), (Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(8), LONGEST));
-        assert_eq!((pause(0, Some("3")), pause(0, Some("0.5")), pause(0, Some("600")), pause(2, Some("soon"))), (Duration::from_secs(3), Duration::from_millis(500), LONGEST, Duration::from_secs(4)));
+        assert_eq!((pause(0, Some("3")), pause(0, Some("0.5")), pause(0, Some("600")), pause(2, Some("soon"))), (Duration::from_secs(3), Duration::from_millis(500), Duration::from_secs(600), Duration::from_secs(4)));
+        // What is no length of time is as if nothing were said.
+        assert_eq!((pause(0, Some("-1")), pause(0, Some("inf")), pause(0, Some("1e300"))), (Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)));
+        // A date is waited for, and one that is past is not.
+        let hour = pause(0, Some(&httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(3600))));
+        assert!(hour > Duration::from_secs(3590) && hour <= Duration::from_secs(3600), "{hour:?}");
+        assert_eq!(pause(0, Some("Sun, 06 Nov 1994 08:49:37 GMT")), Duration::ZERO);
     }
 
     /// A Jev that answers each request with the next of `answers`, and
@@ -472,7 +489,7 @@ mod tests {
     async fn jev_is_asked_with_the_key_and_what_the_agent_opts_in_to() {
         let (base, kept) = fake(vec![(200, answered())]).await;
         let asked = asked(&agent(false, true), &decision()).expect("asked");
-        let said = ask(&base, "the-key", &agent(false, true), &asked).await.expect("said");
+        let said = ask(&base, "the-key", &agent(false, true), &asked, async || ()).await.expect("said");
         assert_eq!(said.answers.len(), 3);
         let kept = kept.lock().await;
         let (headers, body) = &kept[0];
@@ -483,26 +500,33 @@ mod tests {
 
     #[tokio::test]
     async fn jev_saying_to_wait_is_asked_again_and_a_refusal_is_said() {
-        // Rule 10: asked again after a 429 and after a 529.
-        let (base, kept) = fake(vec![(429, json!({ "error": "slow down" })), (529, json!({ "error": "overloaded" })), (200, answered())]).await;
+        // Rule 10: asked again for as long as Jev says to wait, and the
+        // account said to be limited once.
+        let mut waits: Vec<(u16, Value)> = (0..20).map(|place| (if place % 2 == 0 { 529 } else { 429 }, json!({ "error": "wait" }))).collect();
+        waits.push((200, answered()));
+        let (base, kept) = fake(waits).await;
+        let limited = AtomicUsize::new(0);
+        let count = async || {
+            limited.fetch_add(1, Ordering::SeqCst);
+        };
         let asked = asked(&agent(false, false), &decision()).expect("asked");
-        assert!(ask(&base, "k", &agent(false, false), &asked).await.is_ok());
-        assert_eq!(kept.lock().await.len(), 3);
-        // And no more than so many times.
-        let (base, kept) = fake(vec![(429, json!({ "error": "slow down" }))]).await;
-        let limited = ask(&base, "k", &agent(false, false), &asked).await.expect_err("limited");
-        assert_eq!((kept.lock().await.len(), &limited), (TRIES as usize, &Error::Status { code: 429, body: r#"{"error":"slow down"}"#.to_owned() }));
-        assert_eq!(limited.message(), json!({ "kind": "jev", "status": 429, "error": { "error": "slow down" } }));
+        assert!(ask(&base, "k", &agent(false, false), &asked, count).await.is_ok());
+        assert_eq!((kept.lock().await.len(), limited.load(Ordering::SeqCst)), (21, 1));
+        // Overloaded is not the account limited.
+        let (base, _) = fake(vec![(529, json!({ "error": "wait" })), (200, answered())]).await;
+        assert!(ask(&base, "k", &agent(false, false), &asked, async || panic!("not limited")).await.is_ok());
         // A refusal is not asked again.
         let (base, kept) = fake(vec![(401, json!({ "error": "no such key" }))]).await;
-        assert!(matches!(ask(&base, "k", &agent(false, false), &asked).await, Err(Error::Status { code: 401, .. })));
+        let refused = ask(&base, "k", &agent(false, false), &asked, async || ()).await.expect_err("refused");
+        assert_eq!(refused, Error::Status { code: 401, body: r#"{"error":"no such key"}"#.to_owned() });
+        assert_eq!(refused.message(), json!({ "kind": "jev", "status": 401, "error": { "error": "no such key" } }));
         assert_eq!(kept.lock().await.len(), 1);
         // A decision with an image says so to TypeSafe.
         let (base, kept) = fake(vec![(200, answered())]).await;
         let mut pictured = decision();
         pictured.content.push(picture("image/jpeg"));
         let asked = super::asked(&agent(true, false), &pictured).expect("asked");
-        ask(&base, "k", &agent(true, false), &asked).await.expect("said");
+        ask(&base, "k", &agent(true, false), &asked, async || ()).await.expect("said");
         assert_eq!(kept.lock().await[0].0.get("typesafe-danger-zone-images").and_then(|value| value.to_str().ok()), Some("true"));
     }
 }
