@@ -8,8 +8,6 @@ use std::fmt;
 pub enum Failure {
     /// The tool's parameters are not what it takes.
     Parameters(String),
-    /// The civilization could not be reached.
-    Civilization(String),
     /// The database could not be reached, or refused a statement.
     Store(String),
     /// A credential given is empty.
@@ -22,7 +20,6 @@ impl fmt::Display for Failure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Failure::Parameters(why) => write!(f, "the parameters are not what this tool takes: {why}"),
-            Failure::Civilization(why) => write!(f, "the civilization could not be reached: {why}"),
             Failure::Store(why) => write!(f, "the credential could not be read or written: {why}"),
             Failure::Empty(member) => write!(f, "`{member}` is empty, and a credential is not"),
             Failure::Ended(why) => write!(f, "the call ended before it answered: {why}"),

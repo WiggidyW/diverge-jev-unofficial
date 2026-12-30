@@ -1,98 +1,23 @@
-//! The agent's keyring: as it declares it, and as it asks it.
+//! The agent's keyring, as the agent asks it.
 //!
-//! The keyring is the tool the agent declares, a container beside it
-//! and shared with every agent of the same image, which holds what
-//! a run signs in to TypeSafe with: one API key. The agent
-//! declares it at its registration ([`declare`]), asks it at the
-//! start of every run for the key ([`credentials`]), and tells it
-//! what became of the run on it ([`report`]). Both are requests on the keyring's API,
-//! through the civilization.
+//! The keyring is a tool, which holds the TypeSafe API key a run signs in with. The
+//! agent is told which by its [`keyring`](crate::agent::Agent::keyring)
+//! argument, and does not have it as a tool: it asks it at the start of
+//! every run for the key ([`credentials`]), and tells it what became of
+//! each decision put to Jev on it ([`report`]). Both are requests on the keyring's
+//! API, through the civilization, which the agent's authorizer is to
+//! allow.
 
-use std::sync::OnceLock;
-
-use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::civilization::endpoints::tools::api;
 use diverge_sdk::civilization::endpoints::tools::api::server::response::Frame;
 use diverge_sdk::civilization::reference;
-use diverge_sdk::shared::canonical;
+use diverge_sdk::container_proxy::inside::Client;
 use diverge_sdk::shared::containers::api::request::Head;
-use diverge_sdk::shared::containers::dependencies::Template;
-use diverge_sdk::shared::containers::request::{Image, Reference};
-use diverge_sdk::shared::permission::{Grant, tools};
 use diverge_sdk::wire::client::handle::Handle;
 use futures_util::StreamExt as _;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
-use tokio::sync::Mutex;
-
-
-/// Diverge's own registry, as an image reference names it.
-const REGISTRY: &str = "registry.diverge.network";
-
-/// Where the keyring's releases are published there.
-const REPOSITORY: &str = "ronald/jev-unofficial-keyring";
-
-/// The keyring this agent is for: the digest of the release of
-/// `jev-unofficial-keyring` it was built against, every platform of
-/// it. It is the agent's own to state, and no argument: an agent's
-/// image and its keyring's are released as a pair, the keyring first,
-/// and this is set to what that release published before the agent
-/// is released. Version 1.0.5.
-const KEYRING_DIGEST: &str = "sha256:0804d6d84284f6236abc4597a937cc0a5750dbb620fa1ae10c740feb0db0273c";
-
-/// The tool template the agent declares: the keyring's image, with
-/// nothing beyond what the image needs, no mount, and as its one
-/// argument the digest of the agent's own image, `own`, which the
-/// agent is told at its registration.
-///
-/// The keyring is of scope `template`, so every agent that has it
-/// with the same argument shares one: every agent of this image,
-/// whatever its template. That is what makes the credentials in it
-/// shared. An agent of another image declares another.
-///
-/// The keyring's image is [`KEYRING_DIGEST`], named with where its
-/// release is published, [`REGISTRY`] and [`REPOSITORY`]: so any
-/// provider that pulls from Diverge's registry fetches it by its
-/// digest.
-fn dependency(own: &Image) -> Template {
-    Template {
-        image: Image { digest: KEYRING_DIGEST.to_owned(), references: vec![Reference { registry: REGISTRY.to_owned(), name: REPOSITORY.to_owned() }] },
-        extra_memory: 0,
-        extra_disk: 0,
-        arguments: json!({ "jev_agent_digest": own.digest }),
-        provider: None,
-        fuse_file_mounts: Vec::new(),
-        fuse_directory_mounts: Vec::new(),
-        agent_fuse_file_mounts: Vec::new(),
-        agent_fuse_directory_mounts: Vec::new(),
-        expose: Vec::new(),
-    }
-}
-
-/// The keyring, as the civilization's requests name it, kept at the one
-/// registration.
-static KEYRING: OnceLock<reference::Tool> = OnceLock::new();
-
-/// Declare the keyring: the template of [`dependency`], and with it
-/// the name the agent asks the civilization for it by, kept for the
-/// requests to come. The name is the tool template's id, as the
-/// civilization makes it: the lowercase hexadecimal SHA-256 of the
-/// canonical bytes of the template as it is hashed, its image's
-/// references absent. The keyring's image is of scope `template`, so
-/// the tool is its template's.
-pub fn declare(own: &Image) -> Result<Template, serde_json::Error> {
-    let template = dependency(own);
-    let id: String = Sha256::digest(canonical::bytes(&template.hashed())?).iter().map(|byte| format!("{byte:02x}")).collect();
-    let _ = KEYRING.set(reference::Tool { template: id, owner: reference::Owner::Template });
-    Ok(template)
-}
-
-/// What the agent asks of the civilization: `api` over the tools it has,
-/// which is how it reaches its keyring's API.
-pub fn permissions() -> Vec<Grant> {
-    vec![Grant::Tools(tools::Permission::Over { actions: vec![tools::Over::Api], within: tools::Within::Attached })]
-}
+use tokio::sync::{Mutex, OnceCell};
 
 /// The path of the keyring's credentials.
 const CREDENTIALS: &str = "/api/credentials";
@@ -104,9 +29,9 @@ const REPORTS: &str = "/api/reports";
 const MOST: usize = 4 * 1024 * 1024;
 
 /// The proxy beside the program, which the civilization is dialled through.
-fn client() -> &'static Client {
-    static CLIENT: OnceLock<Client> = OnceLock::new();
-    CLIENT.get_or_init(Client::new)
+async fn client() -> &'static Client {
+    static CLIENT: OnceCell<Client> = OnceCell::const_new();
+    CLIENT.get_or_init(|| async { Client::new() }).await
 }
 
 /// The connection to the civilization: dialled on first use, kept, and
@@ -119,7 +44,7 @@ async fn handle() -> Result<Handle, String> {
     if let Some(handle) = held.as_ref() {
         return Ok(handle.clone());
     }
-    let handle = client().civilization().await.map_err(|error| error.to_string())?;
+    let handle = client().await.civilization().await.map_err(|error| error.to_string())?;
     *held = Some(handle.clone());
     Ok(handle)
 }
@@ -129,18 +54,59 @@ async fn forget() {
     *HANDLE.lock().await = None;
 }
 
-/// One request on the keyring's API: a `POST` at `path` with the JSON
-/// `body`, through the civilization, which tells the keyring who asks. What
-/// is returned is the answer's status and its body; or, where the
-/// keyring was not reached at all, why.
-async fn post(path: &str, body: &serde_json::Value) -> Result<(u16, Vec<u8>), String> {
-    let Some(keyring) = KEYRING.get() else {
-        return Err("the agent is not registered, so it has no keyring yet".to_owned());
-    };
-    let body = body.to_string().into_bytes();
-    let handle = handle().await?;
+/// Why a request on the keyring's API got no answer.
+enum Failed {
+    /// Nothing was asked of the keyring: no connection could be had,
+    /// nothing was sent on the one there was, or the agent's authorizer
+    /// gave no answer. Why.
+    Unasked(String),
+    /// The request was refused, or its answer did not come whole. Why.
+    Ended(String),
+}
+
+impl Failed {
+    /// Why, whichever it was.
+    fn why(self) -> String {
+        match self {
+            Failed::Unasked(why) | Failed::Ended(why) => why,
+        }
+    }
+}
+
+/// What the civilization answered in place of the keyring's head, as
+/// why the request failed; or `None` for a piece of a body, which is no
+/// answer without one. A refusal is the authorizer's to word, and is
+/// final.
+fn refused(frame: Frame) -> Option<Failed> {
+    Some(match frame {
+        Frame::NotFound => Failed::Ended("the civilization has no keyring made from the template the agent's `keyring` argument names: attach that keyring to an agent, which makes it".to_owned()),
+        Frame::Unauthorized => Failed::Ended("the agent is not authorized to use its keyring".to_owned()),
+        Frame::UnauthorizedWithMessage(message) => Failed::Ended(format!("the agent is not authorized to use its keyring: {message}")),
+        Frame::UnauthorizedWithError(error) => Failed::Unasked(format!("whether the agent is authorized to use its keyring could not be decided: {}", error.0)),
+        Frame::NoApi => Failed::Ended("the tool the agent's `keyring` argument names has no API, so it is no keyring".to_owned()),
+        Frame::Error(error) => Failed::Ended(error.0.to_string()),
+        Frame::Head(_) | Frame::Body(_) => return None,
+    })
+}
+
+/// One request on the API of `keyring`, a tool template's id: a `POST`
+/// at `path` with the JSON `body`, through the civilization, which tells
+/// the keyring who asks, and `justification`, why. What is returned is
+/// the answer's status and its body; or, where the keyring was not
+/// reached, why. The rules:
+///
+/// 1. **The connection is kept**, and dialled again by the next request
+///    once anything on it has failed: a failure to send, a lost
+///    answer, or an answer cut short. A connection that fails is not
+///    trusted again.
+/// 2. **The civilization's own refusals** ([`refused`])
+///    and the keyring's answer, whatever its status, leave the
+///    connection as it is.
+async fn post(keyring: &str, path: &str, body: &[u8], justification: &str) -> Result<(u16, Vec<u8>), Failed> {
+    let handle = handle().await.map_err(Failed::Unasked)?;
     let request = api::client::request::Frame {
-        tool: keyring.clone(),
+        justification: Some(justification.to_owned()),
+        tool: reference::Tool { template: keyring.to_owned(), owner: reference::Owner::Template },
         head: Head {
             method: "POST".to_owned(),
             path: path.to_owned(),
@@ -151,33 +117,58 @@ async fn post(path: &str, body: &serde_json::Value) -> Result<(u16, Vec<u8>), St
     let (mut answers, way) = match api::client::execute::execute(&handle, &request).await {
         Ok(opened) => opened,
         Err(error) => {
-            // The next request dials again.
+            // Rule 1.
             forget().await;
-            return Err(error.to_string());
+            return Err(Failed::Unasked(error.to_string()));
         }
     };
-    if way.body(&body).await.is_err() || way.end().await.is_err() {
+    if way.body(body).await.is_err() || way.end().await.is_err() {
+        // Rule 1.
         forget().await;
-        return Err("the connection to the civilization was lost".to_owned());
+        return Err(Failed::Ended("the connection to the civilization was lost".to_owned()));
     }
     let status = match answers.next().await {
         Some(Ok(Frame::Head(head))) => head.status,
-        Some(Ok(Frame::NotFound)) => return Err("the civilization finds no keyring of this agent's".to_owned()),
-        Some(Ok(Frame::Forbidden)) => return Err("the agent may not reach its keyring".to_owned()),
-        Some(Ok(Frame::NoApi)) => return Err("the keyring's image declares no API".to_owned()),
-        Some(Ok(Frame::Error(error))) => return Err(error.0.to_string()),
-        Some(Ok(Frame::Body(_))) => return Err("the keyring answered a body before a head".to_owned()),
-        Some(Err(error)) => return Err(error.to_string()),
-        None => return Err("the keyring did not answer".to_owned()),
+        // Rule 2.
+        Some(Ok(frame)) => {
+            if let Some(failed) = refused(frame) {
+                return Err(failed);
+            }
+            // Rule 1.
+            forget().await;
+            return Err(Failed::Ended("the keyring answered a body before a head".to_owned()));
+        }
+        Some(Err(error)) => {
+            forget().await;
+            return Err(Failed::Ended(error.to_string()));
+        }
+        None => {
+            forget().await;
+            return Err(Failed::Ended("the keyring did not answer".to_owned()));
+        }
     };
     let mut answer: Vec<u8> = Vec::new();
-    while let Some(Ok(Frame::Body(bytes))) = answers.next().await {
-        answer.extend_from_slice(&bytes);
-        if answer.len() > MOST {
-            return Err("the keyring's answer is too long".to_owned());
+    loop {
+        match answers.next().await {
+            Some(Ok(Frame::Body(bytes))) => {
+                answer.extend_from_slice(&bytes);
+                if answer.len() > MOST {
+                    forget().await;
+                    return Err(Failed::Ended("the keyring's answer is too long".to_owned()));
+                }
+            }
+            None => return Ok((status, answer)),
+            // Rule 1.
+            Some(Ok(_)) => {
+                forget().await;
+                return Err(Failed::Ended("the keyring's answer was cut short".to_owned()));
+            }
+            Some(Err(error)) => {
+                forget().await;
+                return Err(Failed::Ended(error.to_string()));
+            }
         }
     }
-    Ok((status, answer))
 }
 
 /// What the keyring answers a run's question with.
@@ -210,8 +201,19 @@ pub struct Credential {
 /// them: the keyring's to say. Asked at the start of every run. There
 /// is at most one, the API key, and an empty list is the keyring
 /// holding none.
-pub async fn credentials(model: &str) -> Result<Vec<Credential>, String> {
-    let (status, answer) = post(CREDENTIALS, &json!({ "model": model })).await?;
+///
+/// A question the keyring was never asked is put once more, on a new
+/// connection where the one kept was lost: the civilization may have
+/// closed it since, or the authorizer failed to answer. One that was
+/// refused, or that reached the keyring, is not put again.
+pub async fn credentials(keyring: &str, model: &str) -> Result<Vec<Credential>, String> {
+    let body = json!({ "model": model }).to_string().into_bytes();
+    let justification = format!("To get the API key to sign in to TypeSafe with, for a run on `{model}`.");
+    let (status, answer) = match post(keyring, CREDENTIALS, &body, &justification).await {
+        Ok(answered) => answered,
+        Err(Failed::Unasked(_)) => post(keyring, CREDENTIALS, &body, &justification).await.map_err(Failed::why)?,
+        Err(failed) => return Err(failed.why()),
+    };
     if status != 200 {
         return Err(format!("the keyring refused, {status}: {}", String::from_utf8_lossy(&answer)));
     }
@@ -257,8 +259,42 @@ pub enum Status {
 ///    line of the key's history. So nothing is returned.
 /// 3. **It is the last thing a run does**, when everything else of it
 ///    is done.
-pub async fn report(report: Report) {
-    if let Ok(body) = serde_json::to_value(&report) {
-        let _ = post(REPORTS, &body).await;
+pub async fn report(keyring: &str, report: Report) {
+    if let Ok(body) = serde_json::to_vec(&report) {
+        let _ = post(keyring, REPORTS, &body, &reporting(&report)).await;
+    }
+}
+
+/// Why a report is made, as its justification.
+fn reporting(report: &Report) -> String {
+    format!("To report to the keyring how a decision put to `{}` on the API key ended.", report.model)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diverge_sdk::shared::error::Error;
+
+    #[test]
+    fn a_refusal_carries_the_authorizers_message_and_is_final() {
+        let Some(Failed::Ended(why)) = refused(Frame::UnauthorizedWithMessage("ask Ronald".to_owned())) else { panic!("not final") };
+        assert_eq!(why, "the agent is not authorized to use its keyring: ask Ronald");
+        let Some(Failed::Ended(why)) = refused(Frame::Unauthorized) else { panic!("not final") };
+        assert_eq!(why, "the agent is not authorized to use its keyring");
+        assert!(matches!(refused(Frame::NotFound), Some(Failed::Ended(_))));
+        assert!(matches!(refused(Frame::NoApi), Some(Failed::Ended(_))));
+        assert!(matches!(refused(Frame::Error(Error("down".into()))), Some(Failed::Ended(_))));
+    }
+
+    #[test]
+    fn an_authorizer_that_gave_no_answer_is_asked_again() {
+        let Some(Failed::Unasked(why)) = refused(Frame::UnauthorizedWithError(Error("it did not start".into()))) else { panic!("final") };
+        assert!(why.contains("could not be decided") && why.contains("it did not start"), "{why}");
+    }
+
+    #[test]
+    fn a_report_says_why_it_is_made() {
+        let report = Report { kind: Kind::TypesafeApiKey, id: 3, model: "jev-latest".to_owned(), status: Status::Success, partial: None };
+        assert_eq!(reporting(&report), "To report to the keyring how a decision put to `jev-latest` on the API key ended.");
     }
 }

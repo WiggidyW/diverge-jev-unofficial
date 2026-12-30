@@ -60,7 +60,6 @@ use axum::http::StatusCode;
 use axum::response::sse::{Event, Sse};
 use diverge_sdk::container_proxy::inside::agent::{enqueue, run};
 use diverge_sdk::container_proxy::inside::register;
-use diverge_sdk::container_proxy::inside::register::response::Response;
 use diverge_sdk::provider::endpoints::containers::agents::run::server::response::{AgenticLoopChunk, NotificationChunk, StructuredDecisionsResponseChunk, UserStructuredDecisionsChunk};
 use diverge_sdk::shared::containers::structured_decisions::Decision;
 use futures_util::stream::FuturesUnordered;
@@ -146,7 +145,7 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
     // Rule 3: what Jev would not take is said before anything is asked.
     let asked = jev::asked(&agent, &decision).map_err(|why| refused(StatusCode::BAD_REQUEST, "content", why))?;
     // Rule 7.
-    let credential = match keyring::credentials(&agent.model).await {
+    let credential = match keyring::credentials(&agent.keyring, &agent.model).await {
         Ok(credentials) => credentials.into_iter().next(),
         Err(error) => return Err(refused(StatusCode::INTERNAL_SERVER_ERROR, "keyring", error)),
     };
@@ -194,14 +193,14 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
                 Ok(said) => {
                     yield Ok(event(&notification(json!({ "kind": "jev", "key": key, "model": said.model, "usage": said.usage }), false)));
                     yield Ok(event(&AgenticLoopChunk::StructuredDecisionsResponse(StructuredDecisionsResponseChunk { r#type: Default::default(), key: Some(key), decisions: said.answers, meta: None })));
-                    reported(&credential, &agent.model, None).await;
+                    reported(&agent, &credential, None).await;
                 }
                 // Rule 4.
                 Err(error) => {
                     let mut message = error.message();
                     message["key"] = Value::String(key.clone());
                     yield Ok(event(&notification(message, false)));
-                    reported(&credential, &agent.model, Some(&error)).await;
+                    reported(&agent, &credential, Some(&error)).await;
                     unanswered.push(key);
                 }
             }
@@ -232,7 +231,7 @@ fn status(error: &jev::Error) -> Option<keyring::Status> {
 /// that; one that failed for anything else is not told, since the key
 /// was not at fault. A failure is never partial: a decision is
 /// answered whole or not at all.
-async fn reported(credential: &keyring::Credential, model: &str, error: Option<&jev::Error>) {
+async fn reported(agent: &Agent, credential: &keyring::Credential, error: Option<&jev::Error>) {
     let (status, partial) = match error {
         None => (keyring::Status::Success, None),
         Some(error) => match status(error) {
@@ -240,27 +239,22 @@ async fn reported(credential: &keyring::Credential, model: &str, error: Option<&
             None => return,
         },
     };
-    keyring::report(keyring::Report { kind: credential.kind, id: credential.id, model: model.to_owned(), status, partial }).await;
+    keyring::report(&agent.keyring, keyring::Report { kind: credential.kind, id: credential.id, model: agent.model.clone(), status, partial }).await;
 }
 
 /// `POST /register`: the `arguments`, the agent, once, for the
 /// container's life.
 ///
 /// A value this image will not take is `400`; an agent already
-/// registered is `409`, whatever the second carries. `200`, with the
-/// agent's keyring passed back as what it depends on, and the grant
-/// to reach the keyring's API, is the agent held.
-async fn register(Json(request): Json<register::request::Request>) -> Result<(StatusCode, Json<Response>), Refusal> {
+/// registered is `409`, whatever the second carries. `204` is the agent
+/// held.
+async fn register(Json(request): Json<register::request::Request>) -> Result<StatusCode, Refusal> {
     let agent = match serde_json::from_value::<Agent>(request.arguments).map_err(|error| error.to_string()).and_then(Agent::checked) {
         Ok(agent) => agent,
         Err(error) => return Err(refused(StatusCode::BAD_REQUEST, "agent", error)),
     };
-    let keyring = match keyring::declare(&request.image) {
-        Ok(keyring) => keyring,
-        Err(error) => return Err(refused(StatusCode::INTERNAL_SERVER_ERROR, "keyring", error.to_string())),
-    };
     match registration::register(agent) {
-        Ok(()) => Ok((StatusCode::OK, Json(Response { dependencies: vec![keyring], permissions: keyring::permissions() }))),
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
         Err(_) => Err(refused(StatusCode::CONFLICT, "registered", "the agent is registered, and it never changes")),
     }
 }

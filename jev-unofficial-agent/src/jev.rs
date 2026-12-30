@@ -317,7 +317,7 @@ mod tests {
     use super::*;
 
     fn agent(images: bool, long_context: bool) -> Agent {
-        Agent { model: "jev-latest".to_owned(), keyring_manager: false, long_context, images }
+        Agent { model: "jev-latest".to_owned(), keyring: "a1".repeat(32), long_context, images }
     }
 
     fn text(text: &str) -> Vec<ContentBlock> {
@@ -448,15 +448,15 @@ mod tests {
 
     /// A Jev that answers each request with the next of `answers`, and
     /// keeps what it was asked with.
-    async fn fake(answers: Vec<(u16, Value)>) -> (String, Arc<std::sync::Mutex<Vec<(HeaderMap, Value)>>>) {
-        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+    async fn fake(answers: Vec<(u16, Value)>) -> (String, Arc<tokio::sync::Mutex<Vec<(HeaderMap, Value)>>>) {
+        let asked = Arc::new(tokio::sync::Mutex::new(Vec::new()));
         let (kept, count, answers) = (Arc::clone(&asked), Arc::new(AtomicUsize::new(0)), Arc::new(answers));
         let app = axum::Router::new().route(
             PATH,
             axum::routing::post(move |headers: HeaderMap, axum::Json(body): axum::Json<Value>| {
                 let (kept, count, answers) = (Arc::clone(&kept), Arc::clone(&count), Arc::clone(&answers));
                 async move {
-                    kept.lock().expect("kept").push((headers, body));
+                    kept.lock().await.push((headers, body));
                     let (status, body) = answers[count.fetch_add(1, Ordering::SeqCst).min(answers.len() - 1)].clone();
                     (StatusCode::from_u16(status).expect("a status"), [("retry-after", "0")], axum::Json(body))
                 }
@@ -474,7 +474,7 @@ mod tests {
         let asked = asked(&agent(false, true), &decision()).expect("asked");
         let said = ask(&base, "the-key", &agent(false, true), &asked).await.expect("said");
         assert_eq!(said.answers.len(), 3);
-        let kept = kept.lock().expect("kept");
+        let kept = kept.lock().await;
         let (headers, body) = &kept[0];
         assert_eq!((kept.len(), body), (1, &asked.body));
         assert_eq!(headers.get("authorization").and_then(|value| value.to_str().ok()), Some("Bearer the-key"));
@@ -487,22 +487,22 @@ mod tests {
         let (base, kept) = fake(vec![(429, json!({ "error": "slow down" })), (529, json!({ "error": "overloaded" })), (200, answered())]).await;
         let asked = asked(&agent(false, false), &decision()).expect("asked");
         assert!(ask(&base, "k", &agent(false, false), &asked).await.is_ok());
-        assert_eq!(kept.lock().expect("kept").len(), 3);
+        assert_eq!(kept.lock().await.len(), 3);
         // And no more than so many times.
         let (base, kept) = fake(vec![(429, json!({ "error": "slow down" }))]).await;
         let limited = ask(&base, "k", &agent(false, false), &asked).await.expect_err("limited");
-        assert_eq!((kept.lock().expect("kept").len(), &limited), (TRIES as usize, &Error::Status { code: 429, body: r#"{"error":"slow down"}"#.to_owned() }));
+        assert_eq!((kept.lock().await.len(), &limited), (TRIES as usize, &Error::Status { code: 429, body: r#"{"error":"slow down"}"#.to_owned() }));
         assert_eq!(limited.message(), json!({ "kind": "jev", "status": 429, "error": { "error": "slow down" } }));
         // A refusal is not asked again.
         let (base, kept) = fake(vec![(401, json!({ "error": "no such key" }))]).await;
         assert!(matches!(ask(&base, "k", &agent(false, false), &asked).await, Err(Error::Status { code: 401, .. })));
-        assert_eq!(kept.lock().expect("kept").len(), 1);
+        assert_eq!(kept.lock().await.len(), 1);
         // A decision with an image says so to TypeSafe.
         let (base, kept) = fake(vec![(200, answered())]).await;
         let mut pictured = decision();
         pictured.content.push(picture("image/jpeg"));
         let asked = super::asked(&agent(true, false), &pictured).expect("asked");
         ask(&base, "k", &agent(true, false), &asked).await.expect("said");
-        assert_eq!(kept.lock().expect("kept")[0].0.get("typesafe-danger-zone-images").and_then(|value| value.to_str().ok()), Some("true"));
+        assert_eq!(kept.lock().await[0].0.get("typesafe-danger-zone-images").and_then(|value| value.to_str().ok()), Some("true"));
     }
 }

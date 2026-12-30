@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 // silently ignored.
 
 /// A Jev agent: which of TypeSafe's Jev models answers its structured
-/// decisions, whether it may manage its keyring, and which of Jev's
+/// decisions, the keyring it signs in from, and which of Jev's
 /// experimental features it opts in to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -19,10 +19,10 @@ pub struct Agent {
     /// `jev-preview`, or a version, as `jev-1.14.0`. An alias moves
     /// when TypeSafe moves it; a version does not.
     pub model: String,
-    /// Whether the agent itself may change the API key it signs in
-    /// with: set it, and list the runs made on it. With `false` it
-    /// signs in from its keyring and cannot change what is in it.
-    pub keyring_manager: bool,
+    /// The keyring the agent signs in from, by its tool template's
+    /// id.
+    #[schemars(length(equal = 64), pattern(r"^[0-9a-f]{64}$"))]
+    pub keyring: String,
     /// Whether to ask Jev for its long context: 262k tokens for a
     /// request and for each question, where it otherwise takes 64k
     /// for a request and 32k for each question. TypeSafe calls it
@@ -39,10 +39,14 @@ pub struct Agent {
 
 impl Agent {
     /// Why the arguments, read, are not an agent's: a model of no
-    /// name.
+    /// name, or a keyring that is no template's id.
     pub fn checked(self) -> Result<Agent, String> {
         if self.model.trim().is_empty() {
             return Err("`model` names a Jev model, and is not empty".to_owned());
+        }
+        let id = &self.keyring;
+        if id.len() != 64 || !id.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)) {
+            return Err(format!("`keyring` is a tool template's id, 64 lowercase hexadecimal characters, and {id:?} is not"));
         }
         Ok(self)
     }
@@ -54,18 +58,29 @@ mod tests {
 
     #[test]
     fn the_arguments_are_read() {
-        let agent: Agent = serde_json::from_str(r#"{"model":"jev-latest","keyring_manager":false}"#).expect("an agent");
-        assert_eq!(agent, Agent { model: "jev-latest".to_owned(), keyring_manager: false, long_context: false, images: false });
+        let keyring = "a1".repeat(32);
+        let least = format!(r#"{{"model":"jev-latest","keyring":"{keyring}"}}"#);
+        let agent: Agent = serde_json::from_str(&least).expect("an agent");
+        assert_eq!(agent, Agent { model: "jev-latest".to_owned(), keyring: keyring.clone(), long_context: false, images: false });
         // What is not opted in to is not written back.
-        assert_eq!(serde_json::to_string(&agent).expect("JSON"), r#"{"model":"jev-latest","keyring_manager":false}"#);
-        let opted: Agent = serde_json::from_str(r#"{"model":"jev-1.14.0","keyring_manager":true,"long_context":true,"images":true}"#).expect("an agent");
-        assert!(opted.keyring_manager && opted.long_context && opted.images);
+        assert_eq!(serde_json::to_string(&agent).expect("JSON"), least);
+        let opted: Agent = serde_json::from_str(&format!(r#"{{"model":"jev-1.14.0","keyring":"{keyring}","long_context":true,"images":true}}"#)).expect("an agent");
+        assert!(opted.long_context && opted.images);
         // Both are required, and nothing else is taken.
         assert!(serde_json::from_str::<Agent>(r#"{"model":"jev-latest"}"#).is_err());
-        assert!(serde_json::from_str::<Agent>(r#"{"keyring_manager":true}"#).is_err());
-        assert!(serde_json::from_str::<Agent>(r#"{"model":"jev-latest","keyring_manager":true,"temperature":1}"#).is_err());
+        assert!(serde_json::from_str::<Agent>(&format!(r#"{{"keyring":"{keyring}"}}"#)).is_err());
+        assert!(serde_json::from_str::<Agent>(&format!(r#"{{"model":"jev-latest","keyring":"{keyring}","keyring_manager":true}}"#)).is_err());
         // A model of no name is no model.
-        assert!(serde_json::from_str::<Agent>(r#"{"model":" ","keyring_manager":true}"#).expect("read").checked().is_err());
+        assert!(Agent { model: " ".to_owned(), ..agent.clone() }.checked().is_err());
         assert!(agent.checked().is_ok());
+    }
+
+    #[test]
+    fn the_keyring_is_named_by_its_template_id() {
+        let of = |keyring: &str| Agent { model: "jev-latest".to_owned(), keyring: keyring.to_owned(), long_context: false, images: false }.checked();
+        assert!(of(&"a1".repeat(32)).is_ok());
+        for id in ["", "my-keyring", &"a".repeat(63), &"a".repeat(65), &"A1".repeat(32), &"g".repeat(64), &format!("sha256:{}", "a".repeat(57))] {
+            assert!(of(id).is_err(), "{id}");
+        }
     }
 }

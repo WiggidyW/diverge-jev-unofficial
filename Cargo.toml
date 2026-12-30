@@ -1,7 +1,7 @@
 # The two halves of the unofficial Jev agent: the agent image, which
 # puts a structured decision to TypeSafe's Jev and answers with its
-# probabilities, and its keyring, the dependency tool that holds the
-# API key it signs in with.
+# probabilities, and its keyring, the tool that holds the API key it
+# signs in with.
 [workspace]
 resolver = "3"
 members = ["jev-unofficial-agent", "jev-unofficial-keyring"]
@@ -14,4 +14,4 @@ repository = "https://github.com/WiggidyW/diverge-jev-unofficial"
 
 [workspace.dependencies]
 # The Diverge SDK, from crates.io.
-diverge-sdk = { version = "1.1.2" }
+diverge-sdk = { version = "1.1.3" }
