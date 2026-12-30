@@ -23,6 +23,10 @@ pub struct Agent {
     /// id.
     #[schemars(length(equal = 64), pattern(r"^[0-9a-f]{64}$"))]
     pub keyring: String,
+    /// The most seconds one decision may spend waiting, in all, where
+    /// Jev says to wait. A wait that would go past it fails the
+    /// decision at once; `0` never waits.
+    pub max_wait_seconds: u64,
     /// Whether to ask Jev for its long context: 262k tokens for a
     /// request and for each question, where it otherwise takes 64k
     /// for a request and 32k for each question. TypeSafe calls it
@@ -59,17 +63,18 @@ mod tests {
     #[test]
     fn the_arguments_are_read() {
         let keyring = "a1".repeat(32);
-        let least = format!(r#"{{"model":"jev-latest","keyring":"{keyring}"}}"#);
+        let least = format!(r#"{{"model":"jev-latest","keyring":"{keyring}","max_wait_seconds":600}}"#);
         let agent: Agent = serde_json::from_str(&least).expect("an agent");
-        assert_eq!(agent, Agent { model: "jev-latest".to_owned(), keyring: keyring.clone(), long_context: false, images: false });
+        assert_eq!(agent, Agent { model: "jev-latest".to_owned(), keyring: keyring.clone(), max_wait_seconds: 600, long_context: false, images: false });
         // What is not opted in to is not written back.
         assert_eq!(serde_json::to_string(&agent).expect("JSON"), least);
-        let opted: Agent = serde_json::from_str(&format!(r#"{{"model":"jev-1.14.0","keyring":"{keyring}","long_context":true,"images":true}}"#)).expect("an agent");
+        let opted: Agent = serde_json::from_str(&format!(r#"{{"model":"jev-1.14.0","keyring":"{keyring}","max_wait_seconds":600,"long_context":true,"images":true}}"#)).expect("an agent");
         assert!(opted.long_context && opted.images);
-        // Both are required, and nothing else is taken.
-        assert!(serde_json::from_str::<Agent>(r#"{"model":"jev-latest"}"#).is_err());
-        assert!(serde_json::from_str::<Agent>(&format!(r#"{{"keyring":"{keyring}"}}"#)).is_err());
-        assert!(serde_json::from_str::<Agent>(&format!(r#"{{"model":"jev-latest","keyring":"{keyring}","keyring_manager":true}}"#)).is_err());
+        // All three are required, and nothing else is taken.
+        for without in [r#"{"model":"jev-latest","max_wait_seconds":600}"#.to_owned(), format!(r#"{{"keyring":"{keyring}","max_wait_seconds":600}}"#), format!(r#"{{"model":"jev-latest","keyring":"{keyring}"}}"#)] {
+            assert!(serde_json::from_str::<Agent>(&without).is_err(), "{without}");
+        }
+        assert!(serde_json::from_str::<Agent>(&format!(r#"{{"model":"jev-latest","keyring":"{keyring}","max_wait_seconds":600,"keyring_manager":true}}"#)).is_err());
         // A model of no name is no model.
         assert!(Agent { model: " ".to_owned(), ..agent.clone() }.checked().is_err());
         assert!(agent.checked().is_ok());
@@ -77,7 +82,7 @@ mod tests {
 
     #[test]
     fn the_keyring_is_named_by_its_template_id() {
-        let of = |keyring: &str| Agent { model: "jev-latest".to_owned(), keyring: keyring.to_owned(), long_context: false, images: false }.checked();
+        let of = |keyring: &str| Agent { model: "jev-latest".to_owned(), keyring: keyring.to_owned(), max_wait_seconds: 600, long_context: false, images: false }.checked();
         assert!(of(&"a1".repeat(32)).is_ok());
         for id in ["", "my-keyring", &"a".repeat(63), &"a".repeat(65), &"A1".repeat(32), &"g".repeat(64), &format!("sha256:{}", "a".repeat(57))] {
             assert!(of(id).is_err(), "{id}");

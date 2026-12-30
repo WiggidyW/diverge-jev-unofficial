@@ -20,6 +20,12 @@
         "maxLength": 64,
         "pattern": "^[0-9a-f]{64}$"
       },
+      "max_wait_seconds": {
+        "description": "The most seconds one decision may spend waiting, in all, where\nJev says to wait. A wait that would go past it fails the\ndecision at once; `0` never waits.",
+        "type": "integer",
+        "format": "uint64",
+        "minimum": 0
+      },
       "long_context": {
         "description": "Whether to ask Jev for its long context: 262k tokens for a\nrequest and for each question, where it otherwise takes 64k\nfor a request and 32k for each question. TypeSafe calls it\nexperimental, and slower and less accurate. Absent, `false`.",
         "type": "boolean"
@@ -32,7 +38,8 @@
     "additionalProperties": false,
     "required": [
       "model",
-      "keyring"
+      "keyring",
+      "max_wait_seconds"
     ]
   },
   "memory": 100663296,
@@ -113,7 +120,7 @@ Make an agent template, and an agent from it:
             "references": [{"registry": "registry.diverge.network", "name": "ronald/jev-unofficial-agent"}]},
   "extra_memory": 0,
   "extra_disk": 0,
-  "arguments": {"model": "jev-latest", "keyring": "<the keyring's template id>"},
+  "arguments": {"model": "jev-latest", "keyring": "<the keyring's template id>", "max_wait_seconds": 600},
   "authorizer": {"template": "<an authorizer tool's template id>"},
   "tools": []
 }
@@ -123,6 +130,7 @@ Make an agent template, and an agent from it:
 |---|---|
 | `model` | The Jev model, as TypeSafe names it. An alias, `jev-latest` or `jev-preview`, moves when TypeSafe moves it. A version, as `jev-1.14.0`, does not. Required. |
 | `keyring` | The keyring it signs in from, by its tool template's id. Required. |
+| `max_wait_seconds` | The most seconds one decision may spend waiting, in all, where Jev says to wait. A longer wait fails the decision at once. `0` never waits. Required. |
 | `long_context` | `true` asks Jev for its long context: 262k tokens, where it otherwise takes 64k for a request and 32k for each question. TypeSafe calls it experimental, and slower and less accurate. `false` where left out. |
 | `images` | `true` lets a decision carry images. TypeSafe calls images experimental. With `false`, a decision that carries one is refused. `false` where left out. |
 
@@ -175,7 +183,7 @@ Send it a structured decision, such as this one:
   refused by Jev.** A notification under the decision's `key` carries
   what it said, and the run ends with an error naming the decision.
 - **Where Jev says to wait, the agent waits as long as it says and asks
-  again**, however often that is. A notification under the decision's
+  again**, up to `max_wait_seconds` in all. A notification under the decision's
   `key` carries what Jev said each time, and the `seconds` until it is
   asked again.
 - **TypeSafe says Jev leans toward a choice's first option**, reads
@@ -215,6 +223,7 @@ and set the key in it.
 | The run fails with "an agent of another image than the one this keyring is for" | The keyring's `jev_agent_digest` is another image's | Make a keyring with this image's digest |
 | The run fails with "the keyring holds no TypeSafe API key: set one in it" | No key was set in the keyring the agent names | Set the key in it |
 | The run fails with what TypeSafe said | It refused the key or the decision. The keyring's list of runs shows an `authorization_failure` where it was the key | Set a working key, or change the decision |
+| The run fails with the `status` 429 or 529, and `seconds` | Jev said to wait that long, more than `max_wait_seconds` leaves | Try again later, or make an agent with a higher `max_wait_seconds` |
 | Notifications of the `kind` `waiting`, and no answer yet | Jev says to wait: with the `status` 429 the account is limited, and with 529 Jev is overloaded | Wait, or for 429 raise the account's limit |
 | A chat message is refused | The agent takes structured decisions only | Send a decision |
 

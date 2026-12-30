@@ -172,10 +172,10 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
                 let (credential, agent) = (&credential, &agent);
                 let waiting = waiting.clone();
                 working.push(async move {
-                    let told = |wait| {
+                    let waits = |wait| {
                         let _ = waiting.send((key.clone(), wait));
                     };
-                    let said = jev::ask(jev::BASE, &credential.credential, agent, &asked, told).await;
+                    let said = jev::ask(jev::BASE, &credential.credential, agent, &asked, waits).await;
                     (key, said)
                 });
             }
@@ -221,8 +221,8 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
                     let mut message = error.message();
                     message["key"] = Value::String(key.clone());
                     yield Ok(event(&notification(message, false)));
-                    if key_refused(&error) {
-                        reported(&agent, &credential, keyring::Status::AuthorizationFailure).await;
+                    if let Some(status) = told(&error) {
+                        reported(&agent, &credential, status).await;
                     }
                     unanswered.push(key);
                 }
@@ -235,17 +235,23 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
     }))
 }
 
-/// Whether a failure is the key's: read from the status TypeSafe
-/// gives, `401`, never from an error's wording.
-fn key_refused(error: &jev::Error) -> bool {
-    matches!(error, jev::Error::Status { code: 401, .. })
+/// What a failure is told to the keyring as, where it is the key's or
+/// the account's: read from the status TypeSafe gives, never from an
+/// error's wording. An account limited is told once for a decision, so
+/// not where a wait before has told it.
+fn told(error: &jev::Error) -> Option<keyring::Status> {
+    match error {
+        jev::Error::Status { code: 401, .. } => Some(keyring::Status::AuthorizationFailure),
+        jev::Error::Wait(jev::Wait { newly_limited: true, .. }) => Some(keyring::Status::UsageLimited),
+        _ => None,
+    }
 }
 
 /// Tell the keyring what became of a decision put to Jev on
 /// `credential`, and wait for it. Rule 7. One that was answered is a
 /// `success`; one that failed for the key is an `authorization_failure`;
 /// one Jev says to wait with, for the account is limited, is
-/// `usage_limited`, once, and is told again when it ends; one that
+/// `usage_limited`, once, and is told again if it is answered; one that
 /// failed for anything else is not told, since the key was not at
 /// fault. A failure is never partial: a decision is answered whole or
 /// not at all.
@@ -350,11 +356,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_keys_own_refusal_is_told_as_one() {
+    fn only_the_keys_own_failures_are_told_to_the_keyring() {
         let refused = |code: u16| jev::Error::Status { code, body: String::new() };
-        assert!(key_refused(&refused(401)));
+        assert_eq!(told(&refused(401)), Some(keyring::Status::AuthorizationFailure));
+        let wait = |newly_limited| jev::Error::Wait(jev::Wait { code: 429, body: String::new(), pause: std::time::Duration::from_secs(9), newly_limited });
+        assert_eq!((told(&wait(true)), told(&wait(false))), (Some(keyring::Status::UsageLimited), None));
         for other in [refused(400), refused(422), refused(500), jev::Error::Reach("no network".to_owned())] {
-            assert!(!key_refused(&other), "{other:?}");
+            assert_eq!(told(&other), None, "{other:?}");
         }
     }
 }

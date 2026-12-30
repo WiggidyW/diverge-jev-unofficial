@@ -33,9 +33,10 @@
 //! 9. **What Jev would not take is refused before it is asked**, in
 //!    words that say which question and why.
 //! 10. **Jev saying to wait is waited on**: a `429` or a `529` is asked
-//!     again, for as long as Jev says to wait, each time after what its
-//!     `retry-after` says, or, where it says nothing, after a pause
-//!     that doubles up to [`LONGEST`].
+//!     again, each time after what its `retry-after` says, or, where it
+//!     says nothing, after a pause that doubles up to [`LONGEST`]. A
+//!     decision waits for the agent's `max_wait_seconds` at most, in
+//!     all: a wait that would go past it is not begun, and fails it.
 
 use std::time::{Duration, SystemTime};
 
@@ -62,6 +63,10 @@ const LEVELS: usize = 10;
 /// The longest pause before asking again where Jev does not say how
 /// long to wait: rule 10.
 const LONGEST: Duration = Duration::from_secs(30);
+
+/// The least one wait is, so a wait of no length is not asked again
+/// without end: rule 10.
+const LEAST: Duration = Duration::from_secs(1);
 
 /// The most of a refusal's body that is kept.
 const MOST: usize = 2000;
@@ -245,6 +250,8 @@ pub fn said(asked: &Asked, answered: &Value) -> Result<Said, String> {
 /// Why Jev did not answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
+    /// It said to wait longer than the agent has left: rule 10.
+    Wait(Wait),
     /// It was not reached, or its answer was not read.
     Reach(String),
     /// It refused: the status, and what it said.
@@ -260,6 +267,7 @@ impl Error {
     /// It, as a notification says it.
     pub fn message(&self) -> Value {
         match self {
+            Error::Wait(wait) => wait.said("jev"),
             Error::Reach(why) => json!({ "kind": "jev", "error": why }),
             Error::Status { code, body } => json!({ "kind": "jev", "status": code, "error": told(body) }),
         }
@@ -287,25 +295,30 @@ pub struct Wait {
 }
 
 impl Wait {
-    /// It, as a notification says it: the pause in whole seconds,
-    /// rounded up.
+    /// It, as a notification says it.
     pub fn message(&self) -> Value {
+        self.said("waiting")
+    }
+
+    /// It, as a notification of the kind `kind` says it: the pause in
+    /// whole seconds, rounded up.
+    fn said(&self, kind: &str) -> Value {
         let seconds = self.pause.as_secs() + u64::from(self.pause.subsec_nanos() > 0);
-        json!({ "kind": "waiting", "status": self.code, "error": told(&self.body), "seconds": seconds })
+        json!({ "kind": kind, "status": self.code, "error": told(&self.body), "seconds": seconds })
     }
 }
 
 /// How long to wait before asking again, after the `tried`th try:
 /// what `retry_after` says, in seconds or as a date, however long that
 /// is; or, where it says neither, a pause that doubles from one second
-/// up to [`LONGEST`]. Rule 10.
+/// up to [`LONGEST`]; and [`LEAST`] at least. Rule 10.
 fn pause(tried: u32, retry_after: Option<&str>) -> Duration {
     let said = retry_after.map(str::trim).and_then(|said| match said.parse::<f64>() {
         Ok(seconds) => Duration::try_from_secs_f64(seconds).ok(),
         // A date already past is no wait at all.
         Err(_) => httpdate::parse_http_date(said).ok().map(|date| date.duration_since(SystemTime::now()).unwrap_or_default()),
     });
-    said.unwrap_or_else(|| Duration::from_secs(1 << tried.min(5)).min(LONGEST))
+    said.unwrap_or_else(|| Duration::from_secs(1 << tried.min(5)).min(LONGEST)).max(LEAST)
 }
 
 /// Put what was `asked` to Jev at `base`, with `api_key`, and answer
@@ -315,6 +328,7 @@ pub async fn ask(base: &str, api_key: &str, agent: &Agent, asked: &Asked, waitin
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).timeout(Duration::from_secs(300)).build().map_err(|error| Error::Reach(error.to_string()))?;
     let mut tried: u32 = 0;
     let mut limited = false;
+    let (most, mut waited) = (Duration::from_secs(agent.max_wait_seconds), Duration::ZERO);
     loop {
         let mut request = http.post(format!("{base}{PATH}")).bearer_auth(api_key).json(&asked.body);
         // What TypeSafe has an account opt in to, by a header.
@@ -338,8 +352,13 @@ pub async fn ask(base: &str, api_key: &str, agent: &Agent, asked: &Asked, waitin
                 let pause = pause(tried, retry_after.as_deref());
                 let newly_limited = code == 429 && !limited;
                 limited |= newly_limited;
-                waiting(Wait { code, body: body.chars().take(MOST).collect(), pause, newly_limited });
+                let wait = Wait { code, body: body.chars().take(MOST).collect(), pause, newly_limited };
+                if waited.saturating_add(pause) > most {
+                    return Err(Error::Wait(wait));
+                }
+                waiting(wait);
                 tokio::time::sleep(pause).await;
+                waited += pause;
                 tried = tried.saturating_add(1);
             }
             code => return Err(Error::Status { code, body: body.chars().take(MOST).collect() }),
@@ -358,7 +377,7 @@ mod tests {
     use super::*;
 
     fn agent(images: bool, long_context: bool) -> Agent {
-        Agent { model: "jev-latest".to_owned(), keyring: "a1".repeat(32), long_context, images }
+        Agent { model: "jev-latest".to_owned(), keyring: "a1".repeat(32), max_wait_seconds: 3, long_context, images }
     }
 
     fn text(text: &str) -> Vec<ContentBlock> {
@@ -484,13 +503,14 @@ mod tests {
     #[test]
     fn a_wait_is_what_jev_says_or_doubles() {
         assert_eq!((pause(0, None), pause(1, None), pause(3, None), pause(9, None)), (Duration::from_secs(1), Duration::from_secs(2), Duration::from_secs(8), LONGEST));
-        assert_eq!((pause(0, Some("3")), pause(0, Some("0.5")), pause(0, Some("600")), pause(2, Some("soon"))), (Duration::from_secs(3), Duration::from_millis(500), Duration::from_secs(600), Duration::from_secs(4)));
+        assert_eq!((pause(0, Some("3")), pause(0, Some("1.5")), pause(0, Some("600")), pause(2, Some("soon"))), (Duration::from_secs(3), Duration::from_millis(1500), Duration::from_secs(600), Duration::from_secs(4)));
         // What is no length of time is as if nothing were said.
         assert_eq!((pause(0, Some("-1")), pause(0, Some("inf")), pause(0, Some("1e300"))), (Duration::from_secs(1), Duration::from_secs(1), Duration::from_secs(1)));
         // A date is waited for, and one that is past is not.
         let hour = pause(0, Some(&httpdate::fmt_http_date(SystemTime::now() + Duration::from_secs(3600))));
         assert!(hour > Duration::from_secs(3590) && hour <= Duration::from_secs(3600), "{hour:?}");
-        assert_eq!(pause(0, Some("Sun, 06 Nov 1994 08:49:37 GMT")), Duration::ZERO);
+        assert_eq!(pause(0, Some("Sun, 06 Nov 1994 08:49:37 GMT")), LEAST);
+        assert_eq!(pause(0, Some("0")), LEAST);
     }
 
     /// A Jev that answers each request with the next of `answers`, and
@@ -532,19 +552,28 @@ mod tests {
     async fn jev_saying_to_wait_is_asked_again_and_a_refusal_is_said() {
         // Rule 10: asked again for as long as Jev says to wait, and the
         // account said to be limited once.
-        let mut waits: Vec<(u16, Value)> = (0..20).map(|place| (if place % 2 == 0 { 529 } else { 429 }, json!({ "error": "wait" }))).collect();
+        let mut waits: Vec<(u16, Value)> = (0..3).map(|place| (if place % 2 == 0 { 529 } else { 429 }, json!({ "error": "wait" }))).collect();
         waits.push((200, answered()));
         let (base, kept) = fake(waits).await;
         let (told, mut waits) = tokio::sync::mpsc::unbounded_channel();
         let asked = asked(&agent(false, false), &decision()).expect("asked");
         assert!(ask(&base, "k", &agent(false, false), &asked, |wait| told.send(wait).expect("told")).await.is_ok());
-        assert_eq!(kept.lock().await.len(), 21);
+        assert_eq!(kept.lock().await.len(), 4);
         // Each wait is told, and the account said to be limited once.
         let waits: Vec<Wait> = std::iter::from_fn(|| waits.try_recv().ok()).collect();
-        assert_eq!(waits.len(), 20);
-        assert_eq!(waits.iter().map(|wait| wait.newly_limited).collect::<Vec<_>>(), (0..20).map(|place| place == 1).collect::<Vec<_>>());
-        assert_eq!(waits[1].message(), json!({ "kind": "waiting", "status": 429, "error": { "error": "wait" }, "seconds": 0 }));
+        assert_eq!(waits.len(), 3);
+        assert_eq!(waits.iter().map(|wait| wait.newly_limited).collect::<Vec<_>>(), (0..3).map(|place| place == 1).collect::<Vec<_>>());
+        assert_eq!(waits[1].message(), json!({ "kind": "waiting", "status": 429, "error": { "error": "wait" }, "seconds": 1 }));
         assert_eq!(Wait { pause: Duration::from_millis(599_100), ..waits[0].clone() }.message()["seconds"], json!(600));
+        // A wait past the most is not begun, and with none allowed none is.
+        let (base, kept) = fake(vec![(429, json!({ "error": "wait" }))]).await;
+        let none = Agent { max_wait_seconds: 0, ..agent(false, false) };
+        let failed = ask(&base, "k", &none, &asked, |_| panic!("no wait")).await.expect_err("no wait");
+        assert_eq!((kept.lock().await.len(), failed.message()), (1, json!({ "kind": "jev", "status": 429, "error": { "error": "wait" }, "seconds": 1 })));
+        let (base, kept) = fake(vec![(529, json!({ "error": "wait" }))]).await;
+        let one = Agent { max_wait_seconds: 1, ..agent(false, false) };
+        assert!(matches!(ask(&base, "k", &one, &asked, |_| ()).await, Err(Error::Wait(Wait { code: 529, newly_limited: false, .. }))));
+        assert_eq!(kept.lock().await.len(), 2);
         // A refusal is not asked again.
         let (base, kept) = fake(vec![(401, json!({ "error": "no such key" }))]).await;
         let refused = ask(&base, "k", &agent(false, false), &asked, |_| ()).await.expect_err("refused");
