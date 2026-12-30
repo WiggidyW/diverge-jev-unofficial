@@ -261,8 +261,37 @@ impl Error {
     pub fn message(&self) -> Value {
         match self {
             Error::Reach(why) => json!({ "kind": "jev", "error": why }),
-            Error::Status { code, body } => json!({ "kind": "jev", "status": code, "error": serde_json::from_str::<Value>(body).unwrap_or_else(|_| Value::String(body.clone())) }),
+            Error::Status { code, body } => json!({ "kind": "jev", "status": code, "error": told(body) }),
         }
+    }
+}
+
+/// What a refusal's `body` says: its JSON, or its text.
+fn told(body: &str) -> Value {
+    serde_json::from_str(body).unwrap_or_else(|_| Value::String(body.to_owned()))
+}
+
+/// Jev saying to wait: rule 10.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wait {
+    /// The HTTP status: `429`, the account is limited, or `529`, Jev is
+    /// overloaded.
+    pub code: u16,
+    /// What Jev said, cut to what fits.
+    pub body: String,
+    /// How long until it is asked again.
+    pub pause: Duration,
+    /// Whether it is the first of the decision's to say the account is
+    /// limited.
+    pub newly_limited: bool,
+}
+
+impl Wait {
+    /// It, as a notification says it: the pause in whole seconds,
+    /// rounded up.
+    pub fn message(&self) -> Value {
+        let seconds = self.pause.as_secs() + u64::from(self.pause.subsec_nanos() > 0);
+        json!({ "kind": "waiting", "status": self.code, "error": told(&self.body), "seconds": seconds })
     }
 }
 
@@ -280,12 +309,12 @@ fn pause(tried: u32, retry_after: Option<&str>) -> Duration {
 }
 
 /// Put what was `asked` to Jev at `base`, with `api_key`, and answer
-/// what it said: rules 7 and 10. `limited` is run once, when Jev first
-/// answers `429`: the account is limited, and the decision waits.
-pub async fn ask<Told: Future<Output = ()>>(base: &str, api_key: &str, agent: &Agent, asked: &Asked, limited: impl FnOnce() -> Told) -> Result<Said, Error> {
+/// what it said: rules 7 and 10. `waiting` is told each time Jev
+/// says to wait, before the wait.
+pub async fn ask(base: &str, api_key: &str, agent: &Agent, asked: &Asked, waiting: impl Fn(Wait)) -> Result<Said, Error> {
     let http = reqwest::Client::builder().connect_timeout(Duration::from_secs(30)).timeout(Duration::from_secs(300)).build().map_err(|error| Error::Reach(error.to_string()))?;
     let mut tried: u32 = 0;
-    let mut limited = Some(limited);
+    let mut limited = false;
     loop {
         let mut request = http.post(format!("{base}{PATH}")).bearer_auth(api_key).json(&asked.body);
         // What TypeSafe has an account opt in to, by a header.
@@ -306,10 +335,11 @@ pub async fn ask<Told: Future<Output = ()>>(base: &str, api_key: &str, agent: &A
             }
             // Rule 10.
             429 | 529 => {
-                if code == 429 && let Some(limited) = limited.take() {
-                    limited().await;
-                }
-                tokio::time::sleep(pause(tried, retry_after.as_deref())).await;
+                let pause = pause(tried, retry_after.as_deref());
+                let newly_limited = code == 429 && !limited;
+                limited |= newly_limited;
+                waiting(Wait { code, body: body.chars().take(MOST).collect(), pause, newly_limited });
+                tokio::time::sleep(pause).await;
                 tried = tried.saturating_add(1);
             }
             code => return Err(Error::Status { code, body: body.chars().take(MOST).collect() }),
@@ -489,7 +519,7 @@ mod tests {
     async fn jev_is_asked_with_the_key_and_what_the_agent_opts_in_to() {
         let (base, kept) = fake(vec![(200, answered())]).await;
         let asked = asked(&agent(false, true), &decision()).expect("asked");
-        let said = ask(&base, "the-key", &agent(false, true), &asked, async || ()).await.expect("said");
+        let said = ask(&base, "the-key", &agent(false, true), &asked, |_| ()).await.expect("said");
         assert_eq!(said.answers.len(), 3);
         let kept = kept.lock().await;
         let (headers, body) = &kept[0];
@@ -505,19 +535,19 @@ mod tests {
         let mut waits: Vec<(u16, Value)> = (0..20).map(|place| (if place % 2 == 0 { 529 } else { 429 }, json!({ "error": "wait" }))).collect();
         waits.push((200, answered()));
         let (base, kept) = fake(waits).await;
-        let limited = AtomicUsize::new(0);
-        let count = async || {
-            limited.fetch_add(1, Ordering::SeqCst);
-        };
+        let (told, mut waits) = tokio::sync::mpsc::unbounded_channel();
         let asked = asked(&agent(false, false), &decision()).expect("asked");
-        assert!(ask(&base, "k", &agent(false, false), &asked, count).await.is_ok());
-        assert_eq!((kept.lock().await.len(), limited.load(Ordering::SeqCst)), (21, 1));
-        // Overloaded is not the account limited.
-        let (base, _) = fake(vec![(529, json!({ "error": "wait" })), (200, answered())]).await;
-        assert!(ask(&base, "k", &agent(false, false), &asked, async || panic!("not limited")).await.is_ok());
+        assert!(ask(&base, "k", &agent(false, false), &asked, |wait| told.send(wait).expect("told")).await.is_ok());
+        assert_eq!(kept.lock().await.len(), 21);
+        // Each wait is told, and the account said to be limited once.
+        let waits: Vec<Wait> = std::iter::from_fn(|| waits.try_recv().ok()).collect();
+        assert_eq!(waits.len(), 20);
+        assert_eq!(waits.iter().map(|wait| wait.newly_limited).collect::<Vec<_>>(), (0..20).map(|place| place == 1).collect::<Vec<_>>());
+        assert_eq!(waits[1].message(), json!({ "kind": "waiting", "status": 429, "error": { "error": "wait" }, "seconds": 0 }));
+        assert_eq!(Wait { pause: Duration::from_millis(599_100), ..waits[0].clone() }.message()["seconds"], json!(600));
         // A refusal is not asked again.
         let (base, kept) = fake(vec![(401, json!({ "error": "no such key" }))]).await;
-        let refused = ask(&base, "k", &agent(false, false), &asked, async || ()).await.expect_err("refused");
+        let refused = ask(&base, "k", &agent(false, false), &asked, |_| ()).await.expect_err("refused");
         assert_eq!(refused, Error::Status { code: 401, body: r#"{"error":"no such key"}"#.to_owned() });
         assert_eq!(refused.message(), json!({ "kind": "jev", "status": 401, "error": { "error": "no such key" } }));
         assert_eq!(kept.lock().await.len(), 1);
@@ -526,7 +556,7 @@ mod tests {
         let mut pictured = decision();
         pictured.content.push(picture("image/jpeg"));
         let asked = super::asked(&agent(true, false), &pictured).expect("asked");
-        ask(&base, "k", &agent(true, false), &asked, async || ()).await.expect("said");
+        ask(&base, "k", &agent(true, false), &asked, |_| ()).await.expect("said");
         assert_eq!(kept.lock().await[0].0.get("typesafe-danger-zone-images").and_then(|value| value.to_str().ok()), Some("true"));
     }
 }

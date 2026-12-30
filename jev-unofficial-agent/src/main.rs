@@ -15,7 +15,8 @@
 //!    with, and each `POST /enqueue` hands it, are put to Jev at once,
 //!    beside one another. Each has, as server-sent events: the
 //!    decision, said back when the run takes it, which is its
-//!    delivery; once Jev has answered, a notification of the model
+//!    delivery; each time Jev says to wait, a notification of what it
+//!    said and for how long; once Jev has answered, a notification of the model
 //!    that answered and what it counted; and the answers, under the
 //!    decision's key. Decisions finish in whatever order Jev answers.
 //! 3. **What fails before the stream is a status and a reason**:
@@ -153,6 +154,8 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
         return Err(refused(StatusCode::INTERNAL_SERVER_ERROR, "credentials", "the keyring holds no TypeSafe API key: set one in it"));
     };
     let (queue, mut queued) = unbounded_channel();
+    // Each time Jev says to wait, under the decision's key.
+    let (waiting, mut waits) = unbounded_channel::<(String, jev::Wait)>();
     *OPEN.lock().await = Some(queue);
     Ok(Sse::new(async_stream::stream! {
         // The lock lives here now: it drops when the stream does.
@@ -167,9 +170,13 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
                 let key = decision.key.clone();
                 yield Ok(event(&AgenticLoopChunk::UserStructuredDecisions(UserStructuredDecisionsChunk { r#type: Default::default(), decision, meta: None })));
                 let (credential, agent) = (&credential, &agent);
+                let waiting = waiting.clone();
                 working.push(async move {
-                    let limited = || reported(agent, credential, keyring::Status::UsageLimited);
-                    (key, jev::ask(jev::BASE, &credential.credential, agent, &asked, limited).await)
+                    let told = |wait| {
+                        let _ = waiting.send((key.clone(), wait));
+                    };
+                    let said = jev::ask(jev::BASE, &credential.credential, agent, &asked, told).await;
+                    (key, said)
                 });
             }
             if working.is_empty() {
@@ -184,7 +191,18 @@ async fn run(Json(request): Json<run::request::Request>) -> Result<Sse<impl Stre
                 }
                 continue;
             }
+            // A wait is said before the answer it was for.
             let finished = tokio::select! {
+                biased;
+                Some((key, wait)) = waits.recv() => {
+                    let mut message = wait.message();
+                    message["key"] = Value::String(key);
+                    yield Ok(event(&notification(message, false)));
+                    if wait.newly_limited {
+                        reported(&agent, &credential, keyring::Status::UsageLimited).await;
+                    }
+                    None
+                }
                 Some(taken) = queued.recv() => {
                     next = Some(taken);
                     None
