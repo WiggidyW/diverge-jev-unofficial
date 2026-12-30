@@ -114,7 +114,13 @@ fn schema() {
 /// The server, for the container's life. Bound on the loopback: the
 /// proxy is the only thing that dials it, and the proxy is beside it.
 async fn serve() {
-    let app = axum::Router::new().route("/register", axum::routing::post(register)).route("/run", axum::routing::post(run)).route("/enqueue", axum::routing::post(enqueue));
+    let app = axum::Router::new()
+        .route("/register", axum::routing::post(register))
+        .route("/run", axum::routing::post(run))
+        .route("/enqueue", axum::routing::post(enqueue))
+        // No limit here: the civilization's own, 64 MiB for each message, is
+        // the only one, and the proxy joins those that wait into one request.
+        .layer(axum::extract::DefaultBodyLimit::disable());
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", diverge_sdk::container_proxy::inside::port())).await.expect("the port could not be bound");
     axum::serve(listener, app).await.expect("the server stopped unexpectedly");
 }
