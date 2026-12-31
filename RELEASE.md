@@ -11,7 +11,7 @@ Nothing is built or signed on your own machine. You need write access to this re
 | [`registry.diverge.network/ronald/jev-unofficial-keyring`](https://diverge.network/registry/ronald/jev-unofficial-keyring) | `jev-unofficial-keyring/Cargo.toml` | **release keyring** (`.github/workflows/release-keyring.yml`) |
 | [`registry.diverge.network/ronald/jev-unofficial-agent`](https://diverge.network/registry/ronald/jev-unofficial-agent) | `jev-unofficial-agent/Cargo.toml` | **release agent** (`.github/workflows/release-agent.yml`) |
 
-Neither names the other, so they are released in any order. A keyring serves one digest of the agent image, so a new release of the agent needs a new keyring wherever it is used.
+The agent's page names the keyring's digest, so the keyring is released first. Once its run has finished, its digest and version are written in `jev-unofficial-agent/.diverge/DIVERGE.md`, that is pushed, and the agent is released. A keyring serves one digest of the agent image, so a new release of the agent needs a new keyring wherever it is used.
 
 ## A version
 

@@ -85,11 +85,12 @@ account.
 
 The agent signs in from a keyring: a tool of
 [`jev-unofficial-keyring`](https://diverge.network/registry/ronald/jev-unofficial-keyring).
-Make a tool template:
+Make a tool template. This is version 1.0.6 of the keyring, released with
+this agent:
 
 ```json
 {
-  "image": {"digest": "sha256:<the keyring image's digest>",
+  "image": {"digest": "sha256:f3d2860e7bc7966dc67498455a6f232c740645aba48d947b38e61c3c6ab54f57",
             "references": [{"registry": "registry.diverge.network", "name": "ronald/jev-unofficial-keyring"}]},
   "extra_memory": 0,
   "extra_disk": 0,
